@@ -297,7 +297,10 @@ async fn merge_two_assigned_keeps_the_survivors_vehicle_only() {
     assert_eq!(ctx.status("Task", "task_id", &format!("{absorbed}/T")).await, "CANCELLED");
     assert_eq!(ctx.active_vehicle_reservations(&survivor).await, 1);
     assert_eq!(ctx.active_vehicle_reservations(&absorbed).await, 0);
-    assert_eq!(ctx.occupancy().await, 2, "the absorbed incident's beds are returned");
+    // The merged group of four rides in the survivor's six-seat vehicle.
+    assert_eq!(outcome["coverage"]["seats_used"][0]["persons_added"], 2);
+    assert!(outcome["coverage"]["added_task_id"].is_null(), "no second vehicle is needed");
+    assert_eq!(ctx.occupancy().await, 4, "the absorbed incident's beds are returned; the survivor's cover four");
     let available: i64 = ctx.value("MATCH (v:Vehicle {status: 'AVAILABLE'}) WHERE v.vehicle_id STARTS WITH $d RETURN count(v) AS v", &[]).await;
     assert_eq!(available, 1);
     let linked: i64 = ctx
@@ -338,6 +341,71 @@ async fn merge_moves_an_assigned_vehicle_to_a_queued_survivor() {
     assert_eq!(incident, json!({ "status": "ASSIGNED", "headcount": 3 }));
     // Nothing for the matcher to do: one incident, one vehicle.
     assert_eq!(ctx.match_once(&matcher).await, 0);
+    ctx.cleanup().await;
+}
+
+/// The merged group is larger than the vehicle already sent: its free seats
+/// are used first, then one more pickup is queued for the people left, with
+/// an alert. Checked for both plans.
+#[tokio::test]
+async fn merge_covers_a_group_larger_than_the_sent_vehicle() {
+    let Some(ctx) = setup(2).await else { return };
+    let persons = |incident: String| async {
+        let ctx = &ctx;
+        ctx.value::<Vec<i64>>(
+            "MATCH (:OpsIncident {incident_id: $s})-[:HAS_TASK]->(t:Task) WHERE t.status <> 'CANCELLED' \
+             WITH t ORDER BY t.created_at RETURN collect(t.persons) AS v",
+            &[("s", incident.into())],
+        )
+        .await
+    };
+
+    // The absorbed incident has the vehicle (three people); the survivor has ten waiting.
+    let absorbed = ctx.incident("a", 1, 3, true).await;
+    let matcher = ctx.matcher().await;
+    assert_eq!(ctx.match_once(&matcher).await, 1);
+    assert_eq!(ctx.occupancy().await, 3);
+    let survivor = ctx.incident("s", 1, 10, true).await;
+    let outcome = ctx.merge(&survivor, &absorbed, "m-cover-1").await.unwrap();
+    assert_eq!(outcome["plan"], "MOVE_ABSORBED");
+    let coverage = &outcome["coverage"];
+    assert_eq!((coverage["headcount"].as_i64(), coverage["covered_before"].as_i64()), (Some(10), Some(3)));
+    assert_eq!(coverage["seats_used"][0]["persons_added"], 3, "the six-seat vehicle takes three more");
+    assert_eq!(coverage["seats_used"][0]["beds_reserved"], true);
+    assert_eq!(coverage["added_asset"], "AMBULANCE");
+    let added = coverage["added_task_id"].as_str().expect("a pickup for the four people left").to_string();
+    assert_eq!(persons(survivor.clone()).await, vec![6, 4]);
+    assert_eq!(ctx.status("Task", "task_id", &added).await, "QUEUED");
+    assert_eq!(ctx.outbox("GROUP_SPLIT", &survivor).await, 1);
+    assert_eq!(ctx.outbox("TASK_QUEUED", &added).await, 1);
+    assert_eq!(ctx.occupancy().await, 6);
+    // The matcher sends the second vehicle for the four.
+    assert_eq!(ctx.match_once(&matcher).await, 1);
+    assert_eq!(ctx.active_vehicle_reservations(&survivor).await, 2);
+    assert_eq!(ctx.occupancy().await, 10);
+    ctx.cleanup().await;
+
+    // The survivor has the vehicle (two people); the absorbed incident has nine waiting.
+    let Some(ctx) = setup(2).await else { return };
+    let survivor = ctx.incident("s", 1, 2, true).await;
+    let matcher = ctx.matcher().await;
+    assert_eq!(ctx.match_once(&matcher).await, 1);
+    let absorbed = ctx.incident("a", 1, 9, true).await;
+    let outcome = ctx.merge(&survivor, &absorbed, "m-cover-2").await.unwrap();
+    assert_eq!(outcome["plan"], "KEEP_SURVIVOR");
+    assert_eq!(outcome["coverage"]["seats_used"][0]["persons_added"], 4);
+    let added = outcome["coverage"]["added_task_id"].as_str().expect("a pickup for the three people left").to_string();
+    let on_tasks: Vec<i64> = ctx
+        .value(
+            "MATCH (:OpsIncident {incident_id: $s})-[:HAS_TASK]->(t:Task) WHERE t.status <> 'CANCELLED' \
+             WITH t ORDER BY t.created_at RETURN collect(t.persons) AS v",
+            &[("s", survivor.clone().into())],
+        )
+        .await;
+    assert_eq!(on_tasks, vec![6, 3]);
+    assert_eq!(ctx.status("Task", "task_id", &added).await, "QUEUED");
+    assert_eq!(ctx.match_once(&matcher).await, 1);
+    assert_eq!(ctx.occupancy().await, 9);
     ctx.cleanup().await;
 }
 

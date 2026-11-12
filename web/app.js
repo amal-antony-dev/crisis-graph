@@ -715,6 +715,7 @@ const GROUP_REASONS = {
   NO_ROUTE_FOR_ASSET: "the requested vehicle type cannot reach the victims",
   GROUP_TOO_BIG: "the group is larger than one vehicle",
   HEADCOUNT_ROSE: "more people were reported",
+  MERGED_HEADCOUNT: "a merge added people the vehicle already sent cannot carry",
 };
 
 // One line for a group-plan alert (T8): what was sent and why.

@@ -768,6 +768,20 @@ async fn merge_in(txn: &mut Txn, actor: &ActorContext, command: &MergeCommand) -
 
     let plan = merge_plan(survivor.active(), absorbed.active());
     let reason = format!("merged ({}): {}", command.absorbed_id, command.reason.trim());
+    // A vehicle already sent was sent for the survivor's people as counted
+    // then. Record that on its task before the headcount can rise, so the
+    // coverage check below sees who is still without a seat.
+    txn_first_row(
+        txn,
+        query(
+            "MATCH (s:OpsIncident {incident_id: $survivor})-[:HAS_TASK]->(t:Task {kind: 'ROAD_PICKUP', status: 'ASSIGNED'}) \
+             WHERE t.persons IS NULL \
+             SET t.persons = coalesce(s.headcount, 1) \
+             RETURN count(t) AS pinned",
+        )
+        .param("survivor", command.survivor_id.clone()),
+    )
+    .await?;
     let (cancel, moved) = match plan {
         MergePlan::KeepSurvivor => (absorbed.task_ids(), Vec::new()),
         MergePlan::MoveAbsorbed => (
@@ -788,7 +802,7 @@ async fn merge_in(txn: &mut Txn, actor: &ActorContext, command: &MergeCommand) -
                  DELETE rel \
                  CREATE (s)-[:HAS_TASK {seq: 1, moved_from: $absorbed}]->(t) \
                  SET t.incident_id = $survivor, t.version = t.version + 1, t.updated_at = datetime(), \
-                     t.persons = coalesce(t.persons, a.headcount) \
+                     t.persons = CASE WHEN t.status = 'QUEUED' THEN t.persons ELSE coalesce(t.persons, a.headcount) END \
                  WITH t \
                  OPTIONAL MATCH (r:Reservation {task_id: t.task_id}) \
                  SET r.incident_id = $survivor \
@@ -865,9 +879,17 @@ async fn merge_in(txn: &mut Txn, actor: &ActorContext, command: &MergeCommand) -
     .await?
     .ok_or_else(|| OpsRepoError::Database("merge update returned no row".into()))?;
 
+    // The merged group may be larger than the one vehicle that stays sent.
+    let uncovered_side = match plan {
+        MergePlan::KeepSurvivor => &command.absorbed_id,
+        MergePlan::MoveAbsorbed => &command.survivor_id,
+    };
+    let coverage = cover_merged_headcount(txn, actor, &command.survivor_id, uncovered_side).await?;
+
     let outcome = json!({
         "survivor_id": command.survivor_id,
         "absorbed_id": command.absorbed_id,
+        "coverage": coverage.outcome,
         "plan": match plan { MergePlan::KeepSurvivor => "KEEP_SURVIVOR", MergePlan::MoveAbsorbed => "MOVE_ABSORBED" },
         "survivor_version": row.get::<i64>("survivor_version")?,
         "absorbed_version": row.get::<i64>("absorbed_version")?,
@@ -885,7 +907,175 @@ async fn merge_in(txn: &mut Txn, actor: &ActorContext, command: &MergeCommand) -
     events.extend(cancel.iter().map(|t| ("TASK_CANCELLED", t.clone())));
     events.extend(released_vehicles.iter().map(|v| ("VEHICLE_AVAILABLE", v.clone())));
     write_events(txn, &events, &outcome).await?;
+    if let Some((task_id, alert)) = &coverage.added {
+        write_events(txn, &[("TASK_QUEUED", task_id.clone()), ("GROUP_SPLIT", command.survivor_id.clone())], alert).await?;
+    }
     Ok(outcome)
+}
+
+/// What [`cover_merged_headcount`] did.
+struct MergeCoverage {
+    /// For the merge outcome; `null` when everyone was already covered.
+    outcome: Value,
+    /// The pickup added for people without a seat, with its alert payload.
+    added: Option<(String, Value)>,
+}
+
+/// After a merge, make the survivor's road pickups cover its headcount.
+///
+/// A merge keeps exactly one vehicle sent, but the merged group can be larger
+/// than the group that vehicle was sent for (e.g. three people with an
+/// ambulance on its way are merged with six waiting for a truck). The people
+/// without a seat are covered in two steps:
+/// 1. free seats on a vehicle already sent are used, and its drop-off beds
+///    are raised when the shelter has room;
+/// 2. for anyone still uncovered, one QUEUED road pickup is added, asking for
+///    the vehicle type the uncovered side had asked for, with a `GROUP_SPLIT`
+///    alert. The matcher's group plans (T8) then treat it like any pickup: a
+///    group too big for one vehicle is split, an unreachable type is switched.
+///
+/// Nothing changes when a pickup still waits without its own `persons`: it
+/// follows the incident headcount, and T8 already handles a group that is
+/// too big. Boat-then-road missions are left to the dispatcher.
+async fn cover_merged_headcount(
+    txn: &mut Txn,
+    actor: &ActorContext,
+    survivor_id: &str,
+    uncovered_side_id: &str,
+) -> Result<MergeCoverage, OpsRepoError> {
+    let none = MergeCoverage { outcome: Value::Null, added: None };
+    let Some(row) = txn_first_row(
+        txn,
+        query(
+            "MATCH (s:OpsIncident {incident_id: $survivor}), (u:OpsIncident {incident_id: $uncovered}) \
+             OPTIONAL MATCH (s)-[:HAS_TASK]->(t:Task {kind: 'ROAD_PICKUP'}) WHERE t.status <> 'CANCELLED' \
+             OPTIONAL MATCH (v:Vehicle {vehicle_id: t.assigned_vehicle_id}) WHERE t.status = 'ASSIGNED' \
+             WITH s, u, t, v ORDER BY t.assigned_at \
+             WITH s, u, collect(t.required_asset) AS task_assets, \
+                  collect(CASE WHEN t IS NULL THEN null ELSE { task_id: t.task_id, status: t.status, \
+                      persons: t.persons, seats: v.capacity_persons } END) AS tasks \
+             RETURN coalesce(s.headcount, 1) AS headcount, s.mission IS NOT NULL AS mission, s.status AS status, \
+                    [x IN [u.required_asset, s.required_asset] + task_assets \
+                        WHERE x IN ['AMBULANCE', 'EVAC_TRUCK']][0] AS asset, tasks",
+        )
+        .param("survivor", survivor_id)
+        .param("uncovered", uncovered_side_id),
+    )
+    .await?
+    else {
+        return Ok(none);
+    };
+    let tasks: Vec<Value> = row.get("tasks")?;
+    if row.get::<bool>("mission")? || row.get::<String>("status")? == "REVIEW_REQUIRED" || tasks.is_empty() {
+        return Ok(none);
+    }
+    // A pickup without its own `persons` carries the whole headcount.
+    let Some(covered) = tasks.iter().map(|t| t["persons"].as_i64()).sum::<Option<i64>>() else {
+        return Ok(none);
+    };
+    let headcount = row.get::<i64>("headcount")?;
+    let mut missing = headcount - covered;
+    if missing <= 0 {
+        return Ok(none);
+    }
+
+    let mut seats_used = Vec::new();
+    for task in tasks.iter().filter(|t| t["status"] == "ASSIGNED") {
+        let (Some(task_id), Some(persons), Some(seats)) = (task["task_id"].as_str(), task["persons"].as_i64(), task["seats"].as_i64())
+        else {
+            continue;
+        };
+        let extra = missing.min(seats - persons);
+        if extra <= 0 {
+            continue;
+        }
+        // Lock the shelter before reading its free beds (as `reserve_beds`).
+        let raised = txn_first_row(
+            txn,
+            query(
+                "MATCH (t:Task {task_id: $task_id}) \
+                 SET t.persons = t.persons + $extra, t.version = t.version + 1, t.updated_at = datetime() \
+                 WITH t \
+                 OPTIONAL MATCH (r:Reservation {active_task_key: $beds_key})-[rel:AT_SHELTER]->(sh:Shelter) \
+                 FOREACH (x IN CASE WHEN sh IS NULL THEN [] ELSE [sh] END | SET x._lock = true REMOVE x._lock) \
+                 WITH t, r, rel, sh \
+                 WITH t, r, rel, sh, sh IS NOT NULL AND sh.capacity - sh.current_occupancy >= $extra AS room \
+                 FOREACH (x IN CASE WHEN room THEN [sh] ELSE [] END | \
+                     SET x.current_occupancy = x.current_occupancy + $extra, \
+                         x.version = coalesce(x.version, 0) + 1, x.last_updated = datetime(), \
+                         r.beds = r.beds + $extra, rel.beds = rel.beds + $extra) \
+                 RETURN room",
+            )
+            .param("task_id", task_id)
+            .param("extra", extra)
+            .param("beds_key", active_task_key(task_id, ResourceKind::Beds)),
+        )
+        .await?
+        .ok_or_else(|| OpsRepoError::Database("merge coverage: sent task not found".into()))?;
+        seats_used.push(json!({ "task_id": task_id, "persons_added": extra, "beds_reserved": raised.get::<bool>("room")? }));
+        missing -= extra;
+    }
+
+    let mut added = None;
+    let asset: Option<String> = row.get("asset")?;
+    if let (true, Some(asset)) = (missing > 0, asset.clone()) {
+        let task_id = new_id();
+        txn_first_row(
+            txn,
+            query(
+                "MATCH (s:OpsIncident {incident_id: $survivor}) \
+                 OPTIONAL MATCH (s)-[h:HAS_TASK]->() \
+                 WITH s, coalesce(max(h.seq), 1) AS seq \
+                 SET s.group_plan_asset = coalesce(s.group_plan_asset, $asset) \
+                 CREATE (s)-[:HAS_TASK {seq: seq + 1}]->(:Task { \
+                     task_id: $task_id, incident_id: s.incident_id, kind: 'ROAD_PICKUP', status: 'QUEUED', \
+                     required_asset: $asset, persons: $persons, group_reason: 'MERGED_HEADCOUNT', \
+                     urgency: s.urgency, priority_rank: coalesce(s.priority_rank, 1), version: 0, \
+                     created_at: datetime(), queued_at: datetime(), traceparent: s.traceparent }) \
+                 RETURN s.incident_id AS id",
+            )
+            .param("survivor", survivor_id)
+            .param("task_id", task_id.clone())
+            .param("asset", asset.clone())
+            .param("persons", missing),
+        )
+        .await?;
+        let alert = json!({
+            "incident_id": survivor_id, "reason": "MERGED_HEADCOUNT", "asset": asset, "headcount": headcount,
+            "covered_before": covered, "shares": [missing], "added_task_ids": [task_id],
+        });
+        added = Some((task_id, alert));
+    }
+
+    let outcome = json!({
+        "headcount": headcount,
+        "covered_before": covered,
+        "seats_used": seats_used,
+        "added_task_id": added.as_ref().map(|(id, _)| id.clone()),
+        "added_asset": added.as_ref().and(asset),
+        // Only when no road vehicle type is known for the incident.
+        "uncovered": if added.is_some() { 0 } else { missing },
+    });
+    txn_first_row(
+        txn,
+        query(
+            "MATCH (s:OpsIncident {incident_id: $survivor}) \
+             CREATE (s)-[:HAS_AUDIT_EVENT]->(:AuditEvent { \
+                 event_id: $audit_id, aggregate_type: 'Incident', aggregate_id: s.incident_id, \
+                 action: 'MERGE_COVERAGE', actor_id: $actor, new_version: s.version, \
+                 reason: 'merged group of ' + toString($headcount) + ': ' + toString($covered) + ' were covered', \
+                 occurred_at: datetime(), details_json: $details }) \
+             RETURN s.incident_id AS id",
+        )
+        .param("survivor", survivor_id)
+        .param("audit_id", new_id())
+        .param("actor", actor.actor_id.clone())
+        .param("headcount", headcount)
+        .param("covered", covered)
+        .param("details", outcome.to_string()),
+    )
+    .await?;
+    Ok(MergeCoverage { outcome, added })
 }
 
 /// Cancel a task: any active reservation is released (vehicle available,
