@@ -36,7 +36,9 @@ const TASK_FIELDS: &str = "{ task_id: t.task_id, kind: t.kind, status: t.status,
 
 impl OpsRepository {
     /// Recent incidents, newest first, with their display status. `status`
-    /// filters on the display status.
+    /// filters on the display status. `possible_duplicates` counts D-3 flags
+    /// a dispatcher can still act on: unresolved (`OPEN`), with both
+    /// incidents still open.
     pub async fn console_incidents(&self, status: Option<&str>, limit: usize) -> Result<Vec<Value>, OpsRepoError> {
         let q = query(&format!(
             "MATCH (i:OpsIncident) \
@@ -44,7 +46,10 @@ impl OpsRepository {
              OPTIONAL MATCH (i)-[:HAS_TASK]->(t:Task) \
              WITH i, collect(t.status) AS task_statuses, \
                   [x IN collect(t) WHERE x.status = 'ASSIGNED' | x.assigned_vehicle_id] AS vehicles \
-             OPTIONAL MATCH (i)-[d:POSSIBLE_DUPLICATE]-(:OpsIncident) WHERE d.resolution IS NULL \
+             OPTIONAL MATCH (i)-[d:POSSIBLE_DUPLICATE]-(o:OpsIncident) \
+             WHERE coalesce(d.resolution, 'OPEN') = 'OPEN' \
+               AND NOT o.status IN ['MERGED', 'REJECTED', 'COMPLETED'] \
+               AND NOT i.status IN ['MERGED', 'REJECTED', 'COMPLETED'] \
              WITH i, task_statuses, vehicles, count(d) AS duplicates \
              RETURN {INCIDENT_FIELDS} AS incident, task_statuses, vehicles, duplicates \
              ORDER BY i.created_at DESC"
