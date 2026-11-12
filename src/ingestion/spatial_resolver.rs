@@ -1,46 +1,28 @@
 use std::collections::HashMap;
 
+/// Lexical lookup of places named in a report. It only knows landmarks of
+/// the Aluva pilot; anything else stays unresolved and goes to a person.
 #[derive(Clone)]
 pub struct SpatialResolver {
     landmark_map: HashMap<String, String>,
+}
+
+impl Default for SpatialResolver {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SpatialResolver {
     pub fn new() -> Self {
         let mut landmark_map = HashMap::new();
 
-        // Direct junction IDs
-        for i in 1..=8 {
-            let j = format!("J{}", i);
-            landmark_map.insert(j.to_lowercase(), j.clone());
-            landmark_map.insert(format!("junction {}", i).to_lowercase(), j.clone());
-            landmark_map.insert(format!("junction-{}", i).to_lowercase(), j);
-        }
-
-        // Landmark mappings to Junctions
-        landmark_map.insert("west metro station".to_string(), "J1".to_string());
-        landmark_map.insert("west sector".to_string(), "J1".to_string());
-        landmark_map.insert("town hall".to_string(), "J2".to_string());
-        landmark_map.insert("central square".to_string(), "J2".to_string());
-        landmark_map.insert("city general hospital".to_string(), "J3".to_string());
-        landmark_map.insert("hospital sector".to_string(), "J3".to_string());
-        landmark_map.insert("hospital".to_string(), "J3".to_string());
-        landmark_map.insert("highland water tank".to_string(), "J4".to_string());
-        landmark_map.insert("north ridge".to_string(), "J4".to_string());
-        landmark_map.insert("aluva river bridge".to_string(), "J5".to_string());
-        landmark_map.insert("east bridge".to_string(), "J5".to_string());
-        landmark_map.insert("river bridge".to_string(), "J5".to_string());
-        landmark_map.insert("riverside community school".to_string(), "J6".to_string());
-        landmark_map.insert("riverside lowlands".to_string(), "J6".to_string());
-        landmark_map.insert("community school".to_string(), "J6".to_string());
-        landmark_map.insert("riverside".to_string(), "J6".to_string());
-        landmark_map.insert("south fire station".to_string(), "J7".to_string());
-        landmark_map.insert("south outpost".to_string(), "J7".to_string());
-        // Real Aluva Pilot Landmarks
+        // Aluva pilot landmarks (junction IDs of the imported road graph).
         landmark_map.insert("aluva railway station".to_string(), "node/4664235699".to_string());
         landmark_map.insert("aluva station".to_string(), "node/4664235699".to_string());
         landmark_map.insert("railway station".to_string(), "node/4664235699".to_string());
         landmark_map.insert("aluva town hall".to_string(), "node/4664235729".to_string());
+        landmark_map.insert("town hall".to_string(), "node/4664235729".to_string());
         landmark_map.insert("town hall aluva".to_string(), "node/4664235729".to_string());
         landmark_map.insert("civil station".to_string(), "node/4664235729".to_string());
         landmark_map.insert("uc college".to_string(), "node/9903123560".to_string());
@@ -121,5 +103,27 @@ impl SpatialResolver {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_pilot_landmarks_and_nothing_else() {
+        let resolver = SpatialResolver::new();
+        assert_eq!(resolver.resolve("near Pump Junction, Aluva").as_deref(), Some("node/7992454789"));
+        assert_eq!(resolver.resolve("Town Hall").as_deref(), Some("node/4664235729"));
+        assert_eq!(resolver.resolve("node/343716109").as_deref(), Some("node/343716109"));
+        // A place the pilot does not know is never guessed.
+        assert_eq!(resolver.resolve("behind the old cinema"), None);
+        assert_eq!(resolver.resolve("the hospital"), None);
+    }
+
+    #[test]
+    fn parses_coordinates_written_in_the_text() {
+        assert_eq!(SpatialResolver::parse_coordinates("we are at 10.1081, 76.3565 please help"), Some((10.1081, 76.3565)));
+        assert_eq!(SpatialResolver::parse_coordinates("3 people, 2 children"), None);
     }
 }

@@ -21,9 +21,6 @@
 //!   its own graph snapshot, Hungarian per tier, hold → verify → commit)
 //! - `driver`: simulated responders for demos only; completes assigned tasks
 //!   after a simulated mission time through the task-complete command
-//!
-//! Other roles are added in later milestones. The legacy `server` binary is
-//! unaffected.
 
 use std::env;
 use std::error::Error;
@@ -43,8 +40,7 @@ use crisis_graph::graph::GraphSnapshot;
 use crisis_graph::ingestion::TriageExtractor;
 use crisis_graph::matcher::Matcher;
 use crisis_graph::sim::SimDriver;
-use crisis_graph::pipeline::PipelineStages;
-use crisis_graph::triage::{simulated::SimulatedEngine, StageOneEngine, TriageEngine, TriageWorker, TRIAGE_GROUP};
+use crisis_graph::triage::{simulated::SimulatedEngine, ExtractionEngine, TriageEngine, TriageWorker, TRIAGE_GROUP};
 use crisis_graph::relay::OutboxRelay;
 use crisis_graph::runtime::{self, instrument, ops_routes, sample_streams, OpsState, ReadyGate, Role, SampledStream, Shutdown};
 
@@ -187,12 +183,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
         Role::Triage => {
             let extractor = TriageExtractor::new(&config);
-            let stages = PipelineStages::new(
-                extractor.clone(),
-                StateManager::new(repo_neo4j.clone()),
-                redis.clone(),
-            )
-            .with_on_scene_radius_m(config.params.on_scene_radius_m);
+            let extraction = ExtractionEngine::new(extractor.clone(), StateManager::new(repo_neo4j.clone()), &config.params);
             let consumer = format!("triage-{}", &uuid::Uuid::new_v4().to_string()[..8]);
             tokio::spawn(sample_streams(
                 redis.clone(),
@@ -206,7 +197,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 warn!(median_ms = config.params.sim_extraction_median_ms, "SIMULATED extraction engine (load tests only)");
                 Arc::new(SimulatedEngine::new(config.params.sim_extraction_median_ms))
             } else {
-                Arc::new(StageOneEngine::new(stages))
+                Arc::new(extraction)
             };
             let worker = TriageWorker::new(
                 repo.clone(),

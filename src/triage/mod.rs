@@ -2,22 +2,20 @@
 //! exactly one incident, or a follow-up attached to one.
 //!
 //! Extraction runs behind [`TriageEngine`] so tests can script it; the real
-//! engine reuses the existing stage 1 (LLM extraction, GPS snapping, landmark
-//! lookup) without changing the legacy pipeline.
+//! engine is [`ExtractionEngine`] (LLM extraction, GPS snapping, landmark
+//! lookup).
 
+mod engine;
 pub mod simulated;
 mod worker;
 
+pub use engine::ExtractionEngine;
 pub use worker::{TriageOutcome, TriageWorker, TRIAGE_GROUP};
 
 use async_trait::async_trait;
 use serde_json::json;
 
-use crate::models::{
-    suggest_asset, triage_is_dispatch_ready, CrisisState, ExtractionRecord, SosAlert, TriageReport,
-    UrgencyResult,
-};
-use crate::pipeline::PipelineStages;
+use crate::models::{suggest_asset, triage_is_dispatch_ready, ExtractionRecord, SosAlert, TriageReport, UrgencyResult};
 
 /// Output of a successful extraction. `errors` are stage findings that need
 /// human review (e.g. location not resolved), not model failures.
@@ -32,35 +30,6 @@ pub trait TriageEngine: Send + Sync {
     /// Extract a candidate triage report. `Err` means the model call failed
     /// (counts toward the circuit breaker).
     async fn triage(&self, alert: &SosAlert) -> Result<EngineOutput, String>;
-}
-
-/// The production engine: the legacy pipeline's stage 1.
-pub struct StageOneEngine {
-    stages: PipelineStages,
-}
-
-impl StageOneEngine {
-    pub fn new(stages: PipelineStages) -> Self {
-        Self { stages }
-    }
-}
-
-#[async_trait]
-impl TriageEngine for StageOneEngine {
-    async fn triage(&self, alert: &SosAlert) -> Result<EngineOutput, String> {
-        let state = self
-            .stages
-            .stage_1_triage_extraction(CrisisState::new(alert.clone()))
-            .await;
-        match state.triage {
-            Some(triage) => Ok(EngineOutput { triage, errors: state.errors }),
-            None => Err(if state.errors.is_empty() {
-                "triage extraction produced no report".to_string()
-            } else {
-                state.errors.join("; ")
-            }),
-        }
-    }
 }
 
 /// Checkpoint record for a successful extraction.

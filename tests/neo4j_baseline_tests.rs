@@ -3,9 +3,37 @@ use neo4rs::query;
 use crisis_graph::config::Config;
 use crisis_graph::db::{Neo4jClient, OpsRepository, StateManager, TraversalProfile};
 use crisis_graph::models::{
-    ActorContext, ActorRole, AssetType, HazardCommand, HazardSource, HazardStatus, RoadStatus,
+    ActorContext, ActorRole, AssetType, HazardCommand, HazardOutcome, HazardSource, HazardStatus,
 };
 use crisis_graph::solver::{DeterministicPathfinder, PathfinderError, RoutingQuery};
+
+fn verifier() -> ActorContext {
+    ActorContext::new("baseline-test", [ActorRole::HazardVerifier])
+}
+
+/// End every active hazard of the dataset (each through T7).
+async fn clear_hazards(repo: &OpsRepository, dataset: &str) -> i64 {
+    let mut cleared = 0;
+    for hazard in repo.active_hazards(dataset).await.expect("active hazards") {
+        let outcome = repo.clear_hazard(&verifier(), dataset, &hazard.segment_id, "baseline test cleanup").await;
+        if let Ok(HazardOutcome::Cleared { .. }) = outcome {
+            cleared += 1;
+        }
+    }
+    cleared
+}
+
+fn flood(dataset: &str, segment_id: &str, valid_until: Option<chrono::DateTime<chrono::Utc>>, reason: &str) -> HazardCommand {
+    HazardCommand {
+        request_id: format!("baseline-test-{}", uuid::Uuid::new_v4()),
+        dataset: dataset.to_string(),
+        segment_id: segment_id.to_string(),
+        status: HazardStatus::Flooded,
+        valid_until,
+        reason: reason.to_string(),
+        source: HazardSource::Operator,
+    }
+}
 
 #[tokio::test]
 async fn test_neo4j_pilot_graph_and_operational_overlay() {
@@ -41,9 +69,10 @@ async fn test_neo4j_pilot_graph_and_operational_overlay() {
 
     // 2. Fetch directed graph snapshot from Neo4j via StateManager
     let state_mgr = StateManager::new(neo4j.clone());
+    let repo = OpsRepository::new(neo4j.clone());
 
     // Ensure clean operational state initially
-    let _ = state_mgr.clear_operational_hazards(dataset).await;
+    clear_hazards(&repo, dataset).await;
 
     let baseline_edges = state_mgr.get_passable_directed_subgraph(dataset).await
         .expect("Fetch passable directed edges from Neo4j");
@@ -69,10 +98,12 @@ async fn test_neo4j_pilot_graph_and_operational_overlay() {
 
     // 4. Apply dynamic hazard to Neo4j (Periyar flood event)
     let flood_segment = "way/1009141757/seg/0/fwd";
-    let updated_count = state_mgr.apply_segment_hazard(flood_segment, RoadStatus::Flooded, 6)
+    let six_hours = Some(chrono::Utc::now() + chrono::Duration::hours(6));
+    let applied = repo
+        .apply_hazard(&verifier(), &flood(dataset, flood_segment, six_hours, "Periyar flood test"))
         .await
         .expect("Apply hazard in Neo4j");
-    assert_eq!(updated_count, 1, "Should update exactly 1 segment in Neo4j");
+    assert!(matches!(applied, HazardOutcome::Applied { .. }), "one hazard record: {applied:?}");
 
     // 5. Query Neo4j again: flooded edge should be filtered out by DB query
     let post_flood_edges = state_mgr.get_passable_directed_subgraph(dataset).await
@@ -111,8 +142,7 @@ async fn test_neo4j_pilot_graph_and_operational_overlay() {
     }
 
     // 7. Cleanup: clear operational hazards
-    let cleared = state_mgr.clear_operational_hazards(dataset).await
-        .expect("Clear operational hazards");
+    let cleared = clear_hazards(&repo, dataset).await;
     assert_eq!(cleared, 1, "Should have cleared 1 hazard");
 
     // Verify pristine state restored
@@ -138,23 +168,13 @@ async fn test_neo4j_pilot_graph_and_operational_overlay() {
     assert_eq!(flagged, vec!["way/0/seg/0/fwd".to_string()]);
 
     // 8b. Open-ended hazard (no valid_until) is treated as active
-    let open_ended = HazardCommand {
-        request_id: format!("baseline-test-open-ended-{}", uuid::Uuid::new_v4()),
-        dataset: dataset.to_string(),
-        segment_id: flood_segment.to_string(),
-        status: HazardStatus::Flooded,
-        valid_until: None,
-        reason: "open-ended hazard test".to_string(),
-        source: HazardSource::Operator,
-    };
-    OpsRepository::new(neo4j.clone())
-        .apply_hazard(&ActorContext::new("baseline-test", [ActorRole::HazardVerifier]), &open_ended)
+    repo.apply_hazard(&verifier(), &flood(dataset, flood_segment, None, "open-ended hazard test"))
         .await
         .expect("Apply open-ended hazard");
 
     let flagged = state_mgr.verify_path_segments(&clean_path, &ambulance).await
         .expect("Verify path with open-ended hazard");
-    let _ = state_mgr.clear_operational_hazards(dataset).await;
+    clear_hazards(&repo, dataset).await;
     assert_eq!(flagged, vec![flood_segment.to_string()]);
 
     // 9. Access restrictions are never turned into a "flood mitigation" plan.

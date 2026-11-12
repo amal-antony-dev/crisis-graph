@@ -7,8 +7,8 @@ use crate::models::{active_task_key, Reservation, ResourceKind};
 impl OpsRepository {
     /// Reserve `beds` drop-off beds at a shelter for a task.
     ///
-    /// Beds are counts shared with the legacy pipeline (`capacity` /
-    /// `current_occupancy`). Counts cannot be protected by a uniqueness
+    /// Beds are counts on the shelter (`capacity` / `current_occupancy`).
+    /// Counts cannot be protected by a uniqueness
     /// constraint, so the statement takes the shelter's write lock *before*
     /// reading the counter (`SET s._lock` / `REMOVE s._lock`); concurrent
     /// reservations then see each other's committed updates and capacity can

@@ -24,7 +24,7 @@ impl OpsRepository {
                  t.required_asset = $required_asset, t.version = 0, t.created_at = datetime(), \
                  t.queued_at = CASE WHEN $status = 'QUEUED' THEN datetime() ELSE null END \
              WITH t \
-             OPTIONAL MATCH (i:Incident {{incident_id: $incident_id}}) \
+             OPTIONAL MATCH (i:OpsIncident {{incident_id: $incident_id}}) \
              FOREACH (_ IN CASE WHEN i IS NULL THEN [] ELSE [1] END | \
                  MERGE (i)-[:HAS_TASK]->(t)) \
              RETURN {TASK_FIELDS}"

@@ -367,6 +367,11 @@ async fn surge_cleanup_leaves_nothing_behind() {
     assert_eq!(done.reports, 20);
     assert_eq!(done.incidents, 16, "repeat calls attached to their device's incident");
     assert_eq!(done.hazards_cleared, vec![format!("{}/ab", ctx.dataset)]);
+    assert!(done.vehicle_history_purged >= 2, "the hold and the assignment on the vehicle: {done:?}");
+    let vehicle_history = ctx
+        .count("MATCH (v:Vehicle)-[:HAS_AUDIT_EVENT]->(a:AuditEvent) WHERE v.vehicle_id STARTS WITH $d RETURN count(a) AS n")
+        .await;
+    assert_eq!(vehicle_history, 0, "no vehicle history of deleted tasks is left");
 
     let prefix = format!("SURGE-{}-", ctx.run_id());
     let ids: Vec<String> = reports.clone();

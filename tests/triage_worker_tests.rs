@@ -23,10 +23,9 @@ use crisis_graph::models::{
     derive_urgency, AssetType, LocationSource, MedicalCondition, NewReport, SosAlert,
     TriageInferenceMetadata, TriageReport, VictimProfile, VulnerableGroup,
 };
-use crisis_graph::pipeline::PipelineStages;
 use crisis_graph::runtime::{BreakerState, Shutdown};
 use crisis_graph::triage::{
-    record_from_output, EngineOutput, StageOneEngine, TriageEngine, TriageOutcome, TriageWorker,
+    record_from_output, EngineOutput, ExtractionEngine, TriageEngine, TriageOutcome, TriageWorker,
     TRIAGE_GROUP,
 };
 
@@ -462,7 +461,9 @@ async fn worker_loop_takes_over_crashed_consumers_messages() {
     let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
 
     let mut conn = ctx.redis.manager.clone();
-    let pending: (i64, Option<String>, Option<String>, Option<Vec<(String, String)>>) = redis::cmd("XPENDING")
+    // XPENDING summary: count, smallest ID, largest ID, per-consumer counts.
+    type Pending = (i64, Option<String>, Option<String>, Option<Vec<(String, String)>>);
+    let pending: Pending = redis::cmd("XPENDING")
         .arg(&stream)
         .arg(TRIAGE_GROUP)
         .query_async(&mut conn)
@@ -493,12 +494,8 @@ async fn real_engine_end_to_end_when_inference_is_available() {
         return;
     }
     let Some(ctx) = setup(8).await else { return };
-    let stages = PipelineStages::new(
-        TriageExtractor::new(&config),
-        StateManager::new(ctx.neo4j.clone()),
-        ctx.redis.clone(),
-    );
-    let worker = ctx.worker(Arc::new(StageOneEngine::new(stages)));
+    let engine = ExtractionEngine::new(TriageExtractor::new(&config), StateManager::new(ctx.neo4j.clone()), &PipelineParams::default());
+    let worker = ctx.worker(Arc::new(engine));
     let report = ctx.report(1, "D1", "3 injured people at Aluva Railway Station need an ambulance").await;
     let outcome = worker.process_report(&report).await;
     ctx.cleanup().await;
@@ -645,7 +642,7 @@ async fn remote_third_party_is_not_routed_to_the_callers_position() {
         return;
     };
     let config = Config::from_env();
-    let stages = PipelineStages::new(TriageExtractor::new(&config), state, ctx.redis.clone());
+    let stages = ExtractionEngine::new(TriageExtractor::new(&config), state, &PipelineParams::default());
     let kochi = (9.9816, 76.2999);
     let mut alert = SosAlert::new("F1-remote", "My parents are trapped at Manappuram, please send a boat");
     alert = alert.with_coordinates(kochi.0, kochi.1, Some(15.0));

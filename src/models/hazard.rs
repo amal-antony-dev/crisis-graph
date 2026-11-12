@@ -41,7 +41,8 @@ impl HazardStatus {
 pub enum HazardSource {
     /// An authenticated operator through the hazard command.
     Operator,
-    /// The legacy console endpoint, which has no authentication.
+    /// The first console, which had no authentication (removed in M9).
+    /// Nothing writes this any more; it is kept so old records still read.
     LegacyConsole,
     /// Moved from the old properties on road segments by `migrate_ops`.
     Migration,

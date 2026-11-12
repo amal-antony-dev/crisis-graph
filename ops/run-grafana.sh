@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Grafana with the CrisisGraph dashboard provisioned: http://localhost:3300
-# (port 3000 is the legacy server). Anonymous read-only access; admin/admin
-# to edit. Data in .ops-data/.
+# Grafana with the CrisisGraph dashboard provisioned: http://localhost:3300.
+# Anonymous read-only access; admin/admin to edit. Data in .ops-data/.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$ROOT/.ops-data/grafana/logs" "$ROOT/.ops-data/grafana/plugins"

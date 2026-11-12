@@ -1,5 +1,4 @@
-//! Surge load test for the new pipeline (M8). Replaces the legacy
-//! `stream_simulator`.
+//! Surge load test for the pipeline (M8).
 //!
 //! ```text
 //! cargo run --release --bin surge -- run --run-id capacity-1 --seed 2026 \
@@ -608,6 +607,7 @@ async fn cleanup(config: &Config, run_id: &str) -> AnyResult<()> {
     for segment in &done.hazards_cleared {
         println!("  cleared hazard on {segment}");
     }
+    println!("  removed {} vehicle audit events of deleted tasks", done.vehicle_history_purged);
     println!("Cleanup done.");
     Ok(())
 }

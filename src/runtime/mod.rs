@@ -46,8 +46,7 @@ impl Role {
         Self::ALL.into_iter().find(|role| role.as_str() == value)
     }
 
-    /// Default port for the role's HTTP listener. The legacy `server` binary
-    /// keeps port 3000.
+    /// Default port for the role's HTTP listener.
     pub fn default_port(&self) -> u16 {
         match self {
             Role::Api => 3100,

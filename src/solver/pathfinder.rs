@@ -5,7 +5,6 @@ use petgraph::visit::EdgeRef;
 use petgraph::Direction;
 use serde::{Deserialize, Serialize};
 
-use crate::db::PassableEdge;
 use crate::geospatial::{AccessFlags, BaselineStatus, DirectedSegment};
 use crate::models::AssetType;
 
@@ -23,18 +22,13 @@ pub enum PathfinderError {
 }
 
 /// Cost objective used by Dijkstra's algorithm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CostMetric {
     /// Optimize for the fastest arrival time (minimizes travel_time_s)
+    #[default]
     FastestTime,
     /// Optimize for the shortest physical distance (minimizes length_m)
     ShortestDistance,
-}
-
-impl Default for CostMetric {
-    fn default() -> Self {
-        Self::FastestTime
-    }
 }
 
 /// Constant penalty in seconds added to blocked/hazardous edges during relaxed cut-edge search.
@@ -820,59 +814,6 @@ impl DeterministicPathfinder {
         RoutingGraph::from_edges(edges).multimodal(query, None)
     }
 
-    /// Legacy compatibility method: computes shortest path over `PassableEdge` slice.
-    ///
-    /// Automatically expands undirected `PassableEdge` items into paired forward/reverse directed edges.
-    pub fn find_shortest_path(
-        edges: &[PassableEdge],
-        start_junction: &str,
-        target_junction: &str,
-    ) -> Result<RouteResult, Box<dyn std::error::Error + Send + Sync>> {
-        let mut routing_edges = Vec::with_capacity(edges.len() * 2);
-        for p in edges {
-            routing_edges.push(RoutingEdge {
-                segment_id: format!("{}-{}-fwd", p.source, p.target),
-                source: p.source.clone(),
-                target: p.target.clone(),
-                length_m: p.weight * 1_000.0,
-                travel_time_s: p.weight * 60.0,
-                road_class: "secondary".into(),
-                access: AccessFlags {
-                    motorcar: true,
-                    emergency: true,
-                    hgv: true,
-                },
-                baseline_status: BaselineStatus::Open,
-                oneway: false,
-            });
-            routing_edges.push(RoutingEdge {
-                segment_id: format!("{}-{}-rev", p.source, p.target),
-                source: p.target.clone(),
-                target: p.source.clone(),
-                length_m: p.weight * 1_000.0,
-                travel_time_s: p.weight * 60.0,
-                road_class: "secondary".into(),
-                access: AccessFlags {
-                    motorcar: true,
-                    emergency: true,
-                    hgv: true,
-                },
-                baseline_status: BaselineStatus::Open,
-                oneway: false,
-            });
-        }
-
-        let query = RoutingQuery {
-            origin: start_junction.to_string(),
-            destination: target_junction.to_string(),
-            asset_type: None,
-            cost_metric: CostMetric::ShortestDistance,
-            blocked_segments: HashSet::new(),
-        };
-
-        Self::find_directed_route(&routing_edges, &query)
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
-    }
 }
 
 #[cfg(test)]

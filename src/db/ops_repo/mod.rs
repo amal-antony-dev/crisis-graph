@@ -9,6 +9,7 @@ mod console;
 mod groups;
 mod hazards;
 mod incidents;
+mod maintenance;
 mod missions;
 mod outbox;
 mod reports;
@@ -26,6 +27,7 @@ pub use commands::{
 };
 pub use groups::CoverageGap;
 pub use hazards::OverlayRead;
+pub use maintenance::LegacyCounts;
 pub use missions::{MissionConversion, ESCALATION_NO_SURFACE_ROUTE};
 pub use reservations::HoldOutcome;
 pub use vehicles::{FleetCapacities, BASELINE_FLEET};
