@@ -6,7 +6,9 @@ A flood emergency-dispatch pipeline in Rust. It reads SOS reports in English, Ma
 
 > **Status:** a working pilot built to production standards, for one area (a 10 km radius around Aluva, Kerala) with a simulated fleet and simulated responders. It is not a production dispatch system, and it has known limitations, listed in [docs/architecture.md](docs/architecture.md#9-known-limitations).
 
-![One SOS as a single trace across the roles](docs/results/jaeger-one-sos-trace.jpg)
+![A report is submitted, extracted, ranked CRITICAL by rules, and an ambulance is assigned on a verified route](docs/media/sos-to-dispatch.gif)
+
+*One report on the operations console, with the fine-tuned model running on a laptop CPU. The wait for the model is shortened.*
 
 ## What it does
 
@@ -40,6 +42,10 @@ flowchart LR
 - **Observable:** Prometheus metrics and alerts, a Grafana dashboard, and one OpenTelemetry trace per SOS.
 
 The reasons behind each decision, and the alternatives rejected, are in **[docs/architecture.md](docs/architecture.md)**.
+
+![One SOS as a single trace across the roles](docs/results/jaeger-one-sos-trace.jpg)
+
+*One SOS as a single trace in Jaeger, from intake to assignment.*
 
 ## Results
 
