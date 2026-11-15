@@ -48,7 +48,7 @@ All measured on one laptop with no GPU, unless stated. Details, seeds and scenar
 | | Result | Source |
 |---|---|---|
 | Batch assignment against one-at-a-time dispatch | 16% less total travel time, 17% shorter worst wait (60 incidents, vehicles spread out). 4.6% with the fleet still at its depots. | `bench_matcher` |
-| Load test, simulated extraction | 3,120 reports at up to 20 per second: all accepted, intake p50 about 10 ms, no dead letters, no route-verification failures | [load-test-results](docs/load-test-results.md) |
+| Load test, simulated extraction | 3,120 reports at up to 20 per second: all accepted, intake p50 about 8 ms, no dead letters, no route-verification failures | [load-test-results](docs/load-test-results.md) |
 | Load test, real model (Gemini, synthetic reports) | 52 of 58 incidents dispatched automatically; 6 held for review on the model's own doubt | [load-test-results](docs/load-test-results.md) |
 | Fine-tuning (blind 120-case set) | Exact match on core fields 40 → 81; critical under-triage 12 → 7 of 57. **The gate of at most 1 was missed.** | [SFT-V4 evaluation](ml/reports/qwen3-4b-qlora-sft-v4-evaluation.md) |
 | Serving on one T4 (vLLM) | 12 → 39 extractions per minute by changing the grammar library, with identical outputs on all 120 cases | [T4 serving study](ml/reports/qwen3-4b-sft-v4-serving-t4.md) |
@@ -141,6 +141,6 @@ The live suites run on their own `TEST-<uuid>` datasets and clean up after thems
 
 The Rust code was written with AI coding assistants under my direction. The design decisions, the experiments and their gates, the review of the results and the fine-tuning work are mine. I include this because it is the accurate description of the work.
 
-## Data
+## Licence and data
 
-Road data © OpenStreetMap contributors, under the Open Database Licence. All reports in tests and load tests are synthetic.
+The code is under the [MIT licence](LICENSE). Road data © OpenStreetMap contributors, under the Open Database Licence. All reports in tests and load tests are synthetic.

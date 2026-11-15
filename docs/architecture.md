@@ -193,7 +193,7 @@ Configuration and the Grafana dashboard are in `ops/`.
 
 Full numbers, scenarios and seeds are in `load-test-results.md`. All runs are on one laptop.
 
-- **Capacity run, simulated extraction:** 3,120 reports at up to 20 per second. All accepted, intake p50 about 10 ms, no dead letters, no route-verification failures. The system saturates at triage first, then at the size of the fleet. This run is far above realistic load for the area.
+- **Capacity run, simulated extraction:** 3,120 reports at up to 20 per second. All accepted, intake p50 about 8 ms, no dead letters, no route-verification failures. The system saturates at triage first, then at the size of the fleet. This run is far above realistic load for the area.
 - **Real model run (Gemini, synthetic reports):** 60 reports became 58 incidents. 52 were dispatched automatically and 6 went to review because the model itself expressed doubt.
 - **Defects the runs found:** queue starvation that left the fleet idle, an empty latency histogram, a false alert, and a review rule applied in two places. Each was fixed, and the earlier runs are kept for comparison.
 
