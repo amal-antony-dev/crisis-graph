@@ -102,6 +102,10 @@ fn parse_args() -> Result<Args, Box<dyn Error + Send + Sync>> {
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let args = parse_args()?;
 
+    // Load `.env` before tracing starts: the OTLP endpoint is read from the
+    // environment here, earlier than `Config::from_env` loads the file.
+    dotenvy::dotenv().ok();
+
     // Logs, plus OpenTelemetry spans exported when OTEL_EXPORTER_OTLP_ENDPOINT
     // is set; flushed when `_telemetry` drops at exit.
     let _telemetry = runtime::telemetry::init(&format!("crisisgraph-{}", args.role.as_str()))?;
