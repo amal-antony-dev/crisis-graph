@@ -4,7 +4,7 @@ use super::{parse_asset, parse_enum, OpsRepoError, OpsRepository};
 use crate::models::{AssetType, Vehicle, VehicleStatus};
 
 /// Baseline fleet per pilot shelter: (shelter id, ID code, ambulances,
-/// trucks, boats). Mirrors `StateManager::ensure_aluva_shelters`.
+/// trucks, boats). The shelters come from `StateManager::ensure_aluva_shelters`.
 pub const BASELINE_FLEET: &[(&str, &str, u32, u32, u32)] = &[
     ("S_ALUVA_TOWNHALL", "TH", 6, 4, 0),
     ("S_UC_COLLEGE", "UC", 3, 8, 0),

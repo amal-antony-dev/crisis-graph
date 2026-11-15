@@ -1,203 +1,117 @@
 # Triage inference integration
 
-CrisisGraph now consumes the same extraction contract used by the Qwen3-4B V3
-evaluation: prompt V2.1.1 and schema `triage-extraction-v2`. The model produces
-an unverified candidate report. Nullable or uncertain facts force human review;
-they are never replaced with guessed dispatch values.
+How CrisisGraph calls a language model, what it trusts from the answer, and how to run the model locally or on a GPU.
 
-V3 is the selected **experimental integration candidate**, not a promoted
-production model. On the exposed 120-case suite it was the strongest aggregate
-adapter (94.0% critical-field accuracy, 98/120 exact matches, and 60/68 review
-recall), but it failed the predeclared clear-case gate at 18/20. The runtime
-integration tests the system boundary around that known model, not a claim that
-the model itself is safe or generalizes to real Kerala emergency traffic.
+The triage workers (`--role triage`) send each report to an OpenAI-compatible endpoint and get back a typed **candidate** extraction. The contract is schema `triage-extraction-v3` (`schemas/triage-extraction-v3.json`) with prompt `triage-extraction-v3.2` (`ml/prompts/triage-extraction-v3.2.txt`). Both are compiled into the binary, so the server and the evaluation harness send the same text.
+
+The served model is Qwen3-4B-Instruct-2507 with the **SFT-V4** LoRA adapter. It is the best adapter measured, not a model that passed every gate: on the blind 120-case set it still under-triages 7 of 57 critical cases against a gate of 1 (`ml/reports/qwen3-4b-qlora-sft-v4-evaluation.md`). The system is built around that limit, as the next section describes.
 
 ## Safety boundary
 
-The language model may extract a location, headcount, requested asset, and
-candidate road hazard. It does not select a shelter, calculate a route, mutate
-the operational hazard overlay, certify road safety, or authorize dispatch.
+The model may extract:
 
-The runtime fails closed when:
+- where the victims are, as the caller described it;
+- headcount and requested vehicle type;
+- the victim profile (medical facts such as unconscious, bleeding, breathing difficulty);
+- candidate road hazards.
 
-- the inference endpoint is unavailable or times out;
-- the OpenAI-compatible response is malformed;
-- output violates the V2 schema or typed value bounds;
-- a dispatch-critical scalar is null;
-- any reported hazard is incomplete; or
-- the model or deterministic guard requests human review.
+The model never:
 
-There is intentionally no heuristic fallback that invents a default headcount,
-vehicle, or hazard. Inference failure becomes `TriageExtractionError`, later
-stages do not reserve resources or calculate a route, and the final status is
-`EscalateHumanDispatcher`.
+- sets the final urgency. Rust rules derive it from the victim profile (`src/models/victim.rs`, urgency-rules-v5). The model's `suggested_urgency` can only raise it;
+- chooses a vehicle or shelter, or calculates or certifies a route;
+- changes the hazard overlay. Hazards extracted from a report are shown to the dispatcher. Only an authorised operator can record one (transaction T7);
+- decides where a remote caller's victims are. The caller's GPS counts only when the caller is on scene (finding F-1, `src/ingestion/location_policy.rs`).
 
-## Running the evaluated V3 adapter with llama.cpp
+A report goes to a person as a `REVIEW_REQUIRED` incident when:
 
-The imported weights and converted adapter are ignored local artifacts:
+- the endpoint is unavailable, times out, or the circuit breaker is open;
+- the answer is malformed, or violates the schema or the typed value bounds;
+- the victims cannot be located;
+- no vehicle type was requested (finding F-2: an asset is never guessed; a category-based suggestion is shown to the dispatcher);
+- the model raises a doubt in its own words.
+
+Once the victims are located, checks the system has already satisfied no longer block dispatch (`models::blocking_review_reasons`). There is no fallback that invents a headcount, vehicle or hazard. `429` and `503` responses are retried, then the report fails closed.
+
+The extraction is saved on the report before deduplication, so a redelivered message never calls the model twice.
+
+## Running the adapter with llama.cpp (laptop, no GPU)
+
+The weights and the converted adapter are local files, ignored by Git:
 
 ```text
-ml/artifacts/qwen3-4b-triage-sft-v3/adapter/
-ml/artifacts/qwen3-4b-triage-sft-v3/adapter-f16.gguf
+ml/artifacts/qwen3-4b-triage-sft-v4/adapter-f16.gguf
 ```
-
-Start `llama-server` with the same conservative single-slot settings used for
-the frozen CPU evaluation. Replace the base-model placeholder with the local
-Qwen3-4B-Instruct-2507 Q4_K_M GGUF path:
 
 ```bash
 llama-server \
   --model /path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
-  --lora ml/artifacts/qwen3-4b-triage-sft-v3/adapter-f16.gguf \
+  --lora ml/artifacts/qwen3-4b-triage-sft-v4/adapter-f16.gguf \
   --alias Qwen/Qwen3-4B-Instruct-2507 \
   --host 127.0.0.1 --port 8000 \
-  --ctx-size 2048 --parallel 1 \
-  --threads 8 --threads-batch 8
+  --ctx-size 4096 -np 1
 ```
 
-Then configure the Rust process:
+Then configure the Rust process (`.env`, from `.env.example`):
 
 ```bash
-export INFERENCE_BACKEND=llama-cpp
-export INFERENCE_BASE_URL=http://127.0.0.1:8000/v1
-export INFERENCE_MODEL=Qwen/Qwen3-4B-Instruct-2507
-export INFERENCE_TIMEOUT_SECS=60
-export TRIAGE_ADAPTER_ID=qwen3-4b-triage-sft-v3
-export TRIAGE_ADAPTER_SHA256=bcec4e21b232174b89dcd0dd2a800212136488ed32d962e810babae9efa18039
+INFERENCE_BACKEND=llama-cpp
+INFERENCE_BASE_URL=http://127.0.0.1:8000/v1
+INFERENCE_MODEL=Qwen/Qwen3-4B-Instruct-2507
+INFERENCE_TIMEOUT_SECS=60
+INFERENCE_MAX_CONCURRENCY=1          # match llama-server's -np
+TRIAGE_ADAPTER_ID=qwen3-4b-triage-sft-v4
+TRIAGE_ADAPTER_SHA256=f31100c925b3b2f4540f481be0f9338d5024ca931c0368265f6b16eb5f520fbc
 ```
 
-`TRIAGE_ADAPTER_ID` and `TRIAGE_ADAPTER_SHA256` are audit metadata attached to
-the candidate report. They do not cause llama.cpp to load the adapter. The
-server command is responsible for loading the actual weights, so deployment
-automation must keep the command and metadata consistent.
+`TRIAGE_ADAPTER_ID` and `TRIAGE_ADAPTER_SHA256` are audit metadata attached to each extraction. They do not load the adapter; the server command does. Keep the two consistent.
 
-Verify the extraction boundary without connecting to Neo4j or Redis:
+`VLLM_BASE_URL` and `VLLM_MODEL` are still read as aliases for `INFERENCE_BASE_URL` and `INFERENCE_MODEL`. Use the `INFERENCE_*` names.
+
+To check the extraction boundary alone, without Neo4j or Redis:
 
 ```bash
 cargo run --bin triage_probe -- \
   "Send an ambulance for 3 people at Aluva Railway Station."
 ```
 
-The probe prints the typed candidate and inference provenance. It performs no
-allocation, hazard mutation, routing, or dispatch.
+The probe prints the typed candidate and its provenance. It allocates nothing and changes nothing.
 
-The legacy `VLLM_BASE_URL` and `VLLM_MODEL` variables remain compatibility
-aliases. New deployments should use the backend-neutral `INFERENCE_*` names.
+### Warm-up and latency
 
-The checked-in `.env.example` documents these variables without including
-credentials or machine-specific model paths. Local `.env` values and model
-artifacts remain ignored.
+With a self-hosted backend, the triage role sends one warm-up request at start-up (the real system prompt, `max_tokens: 1`, its own 300 s timeout), so the prompt of about 2,350 tokens is cached before the first report. `/readyz` waits for it (`model_warm`). A failed warm-up only logs a warning.
 
-## vLLM-compatible deployment
+On the development laptop a warm extraction takes about 20 s and a cold one about 54 s (`ml/reports/local-inference-optimisation.md`, Finding 6). Set `STREAM_CLAIM_IDLE_MS` to about three times the measured p99 extraction latency, so a slow extraction is not claimed by another worker.
 
-Set `INFERENCE_BACKEND=vllm` and expose the selected base/LoRA combination under
-the model name supplied by `INFERENCE_MODEL`. CrisisGraph will send vLLM's
-`structured_outputs.json` constraint instead of llama.cpp's
-`response_format.json_schema` constraint. Adapter loading and model aliases are
-owned by the inference server, not the Rust application.
+## vLLM (GPU)
 
-The grammar sent to vLLM leaves out `uniqueItems`, which vLLM's grammar
-libraries reject; the response is still validated against the full schema.
+Set `INFERENCE_BACKEND=vllm` and serve the base model with the adapter under the name in `INFERENCE_MODEL`. CrisisGraph then sends vLLM's `structured_outputs.json` constraint in place of `response_format.json_schema`. Loading the adapter and naming the model are the server's job.
 
-Measured server settings for a T4 (study ML-S1,
-`ml/reports/qwen3-4b-sft-v4-serving-t4.md`):
+The grammar sent to vLLM leaves out `uniqueItems`, which vLLM's grammar libraries reject. The answer is still validated against the full schema.
 
-- `--structured-outputs-config '{"backend":"guidance"}'`: about 3x the
-  throughput of the default library, with identical outputs on the blind set;
+Measured settings for one T4 (study ML-S1, `ml/reports/qwen3-4b-sft-v4-serving-t4.md`):
+
+- `--structured-outputs-config '{"backend":"guidance"}'`: about three times the throughput of the default library, with identical outputs on the blind set;
 - prefix caching on (the default);
 - `VLLM_ATTENTION_BACKEND=TRITON_ATTN` on GPUs without FlashAttention 2.
 
-With these, one T4 served about 39 extractions per minute at 32 in flight, and
-p95 24 s at 8 in flight.
+With these, one T4 served about 39 extractions per minute at 32 in flight. On the blind set this setup missed the invented-fact gate by one case (35 against a limit of 34).
 
-## Runtime provenance
+## Hosted and simulated backends
 
-Every successful `TriageReport` includes:
+- `INFERENCE_BACKEND=openai` calls any hosted OpenAI-compatible API with the strict JSON schema. `INFERENCE_MAX_RPM` paces requests. It was used for load-test Run B with Gemini. Hosted models only ever receive **synthetic** reports, never the frozen test sets.
+- `INFERENCE_BACKEND=simulated` is for load tests only. The surge tool puts the scenario's ground truth in the report as a `#sim{…}` tag, and the engine returns it after a seeded delay. Results from it are labelled "extraction: simulated".
 
-- inference backend and served model name;
-- configured adapter ID and SHA-256;
-- prompt and schema versions; and
-- request latency in milliseconds.
+## Provenance
 
-The REST dispatch response includes the full candidate triage object so a
-dispatcher or audit pipeline can inspect the extracted facts, uncertainty, and
-inference provenance. This metadata describes the configured request path; it
-does not cryptographically attest what weights a remote server actually loaded.
+Every extraction records:
 
-## Local integration verification
+- the backend and the served model name;
+- the configured adapter ID and SHA-256;
+- the prompt and schema versions;
+- the request latency.
 
-On 2026-09-22, the Rust probe was exercised against llama.cpp with the converted
-V3 adapter and Qwen3-4B Q4_K_M base. A complete ambulance request returned the
-expected location, headcount, asset, empty hazard list, and no review flag. A
-second report explicitly stating that no vehicle was requested returned
-`required_asset=null` and `needs_human_review=true`. Both responses included the
-configured V3 adapter hash and V2.1.1/V2 contract provenance. Observed CPU
-latencies were approximately 16.8 and 10.7 seconds; these two calls are
-integration checks, not a performance benchmark.
+This describes the configured request path. It does not prove which weights a remote server actually loaded.
 
-The next gate is a controlled full-pipeline test with Neo4j and Redis. A
-complete request must reach `RoutedVerified`; an incomplete request must reach
-`EscalateHumanDispatcher` before any resource reservation or route calculation.
-Because the complete case mutates operational allocation state, the test must
-snapshot or isolate state and restore it deliberately rather than blindly
-resetting a shared database.
+## Unprocessable messages
 
-Server startup uses `ensure_aluva_shelters`, which creates missing pilot
-facilities but preserves existing occupancy and fleet counts. Resetting those
-values is restricted to the explicit `POST /api/v1/shelters/reset` endpoint and
-test setup that deliberately calls `seed_aluva_shelters`.
-
-## Controlled end-to-end safety gate
-
-On 2026-09-22, the complete Axum → llama.cpp/V3 → Neo4j/Redis → Petgraph →
-segment-verifier path was exercised against the imported Aluva graph. The API
-used an isolated non-persistent Redis instance; shelter state was captured before
-the run and restored afterward.
-
-| Case | Expected | Observed |
-|---|---|---|
-| Missing requested vehicle | Escalate before allocation/routing | `EscalateHumanDispatcher`; null asset and shelter; zero distance and segments |
-| Complete ambulance request | Allocate, route, and verify | `RoutedVerified`; UC College ambulance; 4.107 km; 52 verified directed segments |
-
-The incomplete case left every shelter occupancy and fleet count unchanged. The
-complete case changed only UC College by `+3` occupants and `-1` ambulance, as
-expected; those values were restored to the pre-test snapshot. Both responses
-carried the configured V3 adapter hash and prompt/schema provenance.
-
-This test exposed and fixed a lifecycle defect before execution: API startup had
-called the destructive baseline seeder and would have erased existing
-allocations. Startup now performs non-destructive registration, while explicit
-reset behavior remains available for test/demo workflows. This two-case gate is
-integration evidence for the configured prototype, not load testing, field
-validation, or a production-safety claim.
-
-## Next feature milestone: verified hazard observations
-
-Add a typed `HazardObservation` intake pipeline with an explicit lifecycle:
-
-```text
-PENDING -> VERIFIED -> EXPIRED
-    |
-    +----> REJECTED
-```
-
-- `PENDING`: an unverified report extracted from a citizen message, call-centre
-  transcript, or connected feed. It may contain nullable road, status, or
-  duration fields and must retain source and inference provenance.
-- `VERIFIED`: an authorized dispatcher or trusted field-source policy has
-  accepted the observation and deterministic resolution has mapped it to exact
-  OSM segment IDs. Only this transition may update the operational overlay.
-- `REJECTED`: an authorized reviewer found the observation incorrect,
-  duplicated, malicious, or too ambiguous to act on. It remains auditable but
-  never affects routing.
-- `EXPIRED`: the verified observation's validity interval ended or an authorized
-  reopening superseded it. Its overlay effect is removed while history remains.
-
-The LLM may extract and organize candidate facts, but it cannot verify a report,
-resolve authority, close or reopen a segment, or write to the routing overlay.
-Overlay mutation requires authenticated authorization, deterministic road-name
-resolution, a validity interval, and an audit event.
-
-This is the next feature milestone after the current integration gate. A
-separate safety-hardening task must also add compensation or two-phase semantics
-for reservations when routing or final verification fails after allocation.
+A message that cannot be processed (it names no report, or it still fails after `STREAM_MAX_RETRIES` attempts) goes to the dead-letter stream `sos:extract:dead`. An extraction failure is not a dead letter: the report becomes a `REVIEW_REQUIRED` incident for manual triage.

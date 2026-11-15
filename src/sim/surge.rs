@@ -233,12 +233,15 @@ pub struct CleanupSummary {
     pub incidents: usize,
     pub tasks: usize,
     pub hazards_cleared: Vec<String>,
+    /// Vehicle audit events removed because their task no longer exists.
+    pub vehicle_history_purged: u64,
 }
 
 /// Remove a run's records (request IDs `SURGE-<run_id>-…`) and restore the
 /// dataset: beds the run still holds are returned, its vehicle reservations
-/// released, vehicles not on a task moved back to their depots, and the
-/// hazards it applied cleared through T7 (their history is kept).
+/// released, vehicles not on a task moved back to their depots, the
+/// hazards it applied cleared through T7 (their history is kept), and the
+/// vehicle audit events of its deleted tasks removed.
 pub async fn cleanup_run(
     neo4j: &Neo4jClient,
     repo: &OpsRepository,
@@ -316,7 +319,15 @@ pub async fn cleanup_run(
         repo.clear_hazard(&actor, &dataset, &segment, &format!("surge {run_id} cleanup")).await?;
         cleared.push(segment);
     }
-    Ok(CleanupSummary { reports: reports.len(), incidents: incidents.len(), tasks: tasks.len(), hazards_cleared: cleared })
+    // The run's holds, assignments and releases are also on the vehicles.
+    let vehicle_history_purged = repo.purge_orphan_vehicle_history(&dataset).await?;
+    Ok(CleanupSummary {
+        reports: reports.len(),
+        incidents: incidents.len(),
+        tasks: tasks.len(),
+        hazards_cleared: cleared,
+        vehicle_history_purged,
+    })
 }
 
 

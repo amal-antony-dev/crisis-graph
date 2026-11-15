@@ -715,6 +715,7 @@ const GROUP_REASONS = {
   NO_ROUTE_FOR_ASSET: "the requested vehicle type cannot reach the victims",
   GROUP_TOO_BIG: "the group is larger than one vehicle",
   HEADCOUNT_ROSE: "more people were reported",
+  MERGED_HEADCOUNT: "a merge added people the vehicle already sent cannot carry",
 };
 
 // One line for a group-plan alert (T8): what was sent and why.
@@ -828,8 +829,10 @@ function bindReviewForm(i) {
 }
 
 function duplicateHtml(incident, d) {
-  const open = !d.resolution && !["MERGED", "REJECTED", "COMPLETED"].includes(d.status) && !["MERGED", "REJECTED", "COMPLETED"].includes(incident.display_status);
-  const action = d.resolution ? `<span class="flag">${escapeHtml(d.resolution)}</span>`
+  // D-3 flags are stored with resolution "OPEN" until a merge resolves them.
+  const resolved = d.resolution && d.resolution !== "OPEN";
+  const open = !resolved && !["MERGED", "REJECTED", "COMPLETED"].includes(d.status) && !["MERGED", "REJECTED", "COMPLETED"].includes(incident.display_status);
+  const action = resolved ? `<span class="flag">${escapeHtml(d.resolution)}</span>`
     : open ? `<button class="button ghost compact" data-merge="${escapeHtml(d.incident_id)}" ${token() ? "" : 'disabled title="Paste an operator token to act"'}>Merge…</button>` : "";
   return `<div class="compact-row hazard-row"><div><b><a class="link" href="#" data-open-incident="${escapeHtml(d.incident_id)}">${escapeHtml(shortId(d.incident_id))}</a> · ${escapeHtml(d.status)}</b><small>${d.distance_m != null ? Math.round(d.distance_m) + " m apart" : "distance unknown"}</small></div>${action}</div>`;
 }

@@ -531,6 +531,43 @@ async fn read_endpoints_describe_the_pipeline() {
     ctx.cleanup().await;
 }
 
+/// A D-3 flag shows in the incident list while a dispatcher can still act on
+/// it: the flag is unresolved (`OPEN`) and both incidents are open.
+#[tokio::test]
+async fn incident_list_counts_open_duplicate_flags() {
+    let Some(ctx) = setup().await else { return };
+    let first = ctx.review_incident("dup-1").await;
+    let second = ctx.review_incident("dup-2").await;
+    ctx.run("MATCH (i:OpsIncident) WHERE i.incident_id STARTS WITH $d SET i.junction_id = $d + '/JD'", &[]).await;
+    let flagged = ctx
+        .repo
+        .flag_possible_duplicates(&second, ctx.params.dedup_nearby_radius_m, ctx.params.dedup_nearby_window_secs)
+        .await
+        .unwrap();
+    assert_eq!(flagged, vec![first.clone()]);
+
+    let count = |list: &Value, id: &str| {
+        list["incidents"].as_array().unwrap().iter().find(|i| i["incident_id"] == id).unwrap()["possible_duplicates"].clone()
+    };
+    let (_, list) = ctx.get("/api/v1/incidents?limit=200").await;
+    assert_eq!(count(&list, &first), 1, "flagged on both sides");
+    assert_eq!(count(&list, &second), 1);
+    let detail = ctx.incident(&first).await;
+    assert_eq!(detail["duplicates"][0]["resolution"], "OPEN");
+    assert_eq!(detail["duplicates"][0]["incident_id"], second.as_str());
+
+    // Rejecting one incident closes it, so the flag no longer needs action.
+    let reject = json!({ "request_id": ctx.id("cmd-dup-rej"), "expected_version": 0, "decision": "REJECT",
+                         "reason": "same call as the other incident" });
+    let (status, outcome, _) =
+        ctx.post(&format!("/api/v1/incidents/{}/review", urlencoding(&second)), Some(DISPATCHER), reject).await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    let (_, list) = ctx.get("/api/v1/incidents?limit=200").await;
+    assert_eq!(count(&list, &first), 0);
+    assert_eq!(count(&list, &second), 0);
+    ctx.cleanup().await;
+}
+
 /// The event feed delivers live events and, on reconnect, replays only what
 /// came after the browser's `Last-Event-ID`.
 #[tokio::test]

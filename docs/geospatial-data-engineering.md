@@ -114,6 +114,8 @@ Neo4j baseline graph + operational overlay
 Petgraph route snapshot for deterministic calculation
 ```
 
+As built, Neo4j is the system of record and Petgraph does the routing. Each role loads the baseline once into a shared in-memory snapshot (`src/graph/`, `GraphSnapshot`) and swaps the hazard overlay atomically when hazards change. Neo4j is read again only to verify each segment of a chosen route before a vehicle is committed (`verify_path_segments`). The reasons for this split, and the PostgreSQL alternative, are in `architecture.md`.
+
 For a small portfolio implementation, versioned GeoJSON files plus a Rust importer are enough. At larger scale, use PostGIS or another geospatial staging store. In all cases, Neo4j must be rebuildable from versioned source data.
 
 ## Temporal hazard overlay
@@ -121,7 +123,7 @@ For a small portfolio implementation, versioned GeoJSON files plus a Rust import
 A flood report is an operational event, not a permanent road-map mutation.
 
 ```text
-segment: J3 -> J6
+segment: <segment_id>
 event status: FLOODED
 valid_from: ISO-8601 timestamp
 valid_until: ISO-8601 timestamp
@@ -140,7 +142,7 @@ else if vehicle restriction applies     => not traversable for that asset
 else                                    => traversable
 ```
 
-This permits competing reports, expiry, audit history, and later review. A single mutable `status` property is acceptable for the prototype but not sufficient for an accountable operational system.
+This permits competing reports, expiry, audit history, and later review. The section above is the design target; what is built is described next.
 
 ### Implemented model (M4, 2026-10-30)
 
@@ -339,7 +341,7 @@ cargo run --bin normalize_osm -- \
   --boundary-policy intersect
 ```
 
-#### 3. Core Processing Pipeline ([`src/geospatial/mod.rs`](file:///run/media/amal/Store/Projects/crisis-graph/src/geospatial/mod.rs))
+#### 3. Core Processing Pipeline ([`src/geospatial/mod.rs`](../src/geospatial/mod.rs))
 - **Junction Node Identification:** Nodes referenced at way endpoints, nodes referenced by $\ge 2$ ways, and self-intersecting loop nodes become `(:Junction)` instances. Out of 104,429 raw nodes, **21,256** were classified as true junctions.
 - **Physical Length Calculation:** Great-circle Haversine summation along each polyline vertex:
   $$d = 2 R \arcsin\left(\sqrt{\sin^2(\Delta\phi/2) + \cos\phi_1\cos\phi_2\sin^2(\Delta\lambda/2)}\right)$$
@@ -451,7 +453,7 @@ Concrete forward segment with 5-point polyline geometry:
 
 ### Step 5: Automated Integrity & Ground-Truth Validation
 
-[`tests/geospatial_tests.rs`](file:///run/media/amal/Store/Projects/crisis-graph/tests/geospatial_tests.rs) verifies graph invariants against the actual generated staging files:
+[`tests/geospatial_tests.rs`](../tests/geospatial_tests.rs) verifies graph invariants against the actual generated staging files:
 
 1. **Topology Invariants:**
    - Every `from_junction_id` and `to_junction_id` across all 48,626 segments exists in `junctions.geojson` (**0 dangling endpoints**).
@@ -485,10 +487,10 @@ The importer must report and test:
 An LLM may extract a candidate operational event from text, but it must not decide that a road is safe.
 
 ```text
-“Bridge road near J6 is underwater”
+“The bridge road near Pump Junction is underwater”
         |
         v
-candidate closure for J5 -> J6, with confidence
+candidate closure for the matching segments
         |
         v
 dispatcher verification or corroborating source
@@ -497,7 +499,7 @@ dispatcher verification or corroborating source
 active route-blocking operational closure
 ```
 
-Uncertain reports should be penalized or queued for dispatcher review. Verified closures should cause routing to fail closed.
+As built, a candidate from a report is only shown to the dispatcher. It blocks nothing until an authorised operator records it as a hazard (T7). Recorded hazards make routing and verification fail closed. Penalising uncertain reports is not implemented.
 
 ## First data milestone
 

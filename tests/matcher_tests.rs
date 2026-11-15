@@ -715,8 +715,9 @@ async fn rising_headcount_tops_up_a_planned_group() {
 
 /// T8 with a merge: the absorbed incident had the only ambulance, so its
 /// assignment moves to the planned survivor (T4) and the survivor's queued
-/// pickups are cancelled. The moved task keeps the absorbed group's people,
-/// so the next cycle tops the survivor up for the rest of its headcount.
+/// pickups are cancelled. The merge itself covers the rest of the headcount:
+/// the moved ambulance's free seat is used and one pickup is queued for the
+/// people left, so the next cycle has nothing to top up.
 #[tokio::test]
 async fn merge_into_a_planned_group_keeps_its_headcount_covered() {
     let Some(ctx) = setup(50).await else { return };
@@ -744,11 +745,11 @@ async fn merge_into_a_planned_group_keeps_its_headcount_covered() {
     ctx.repo.merge_incidents(&ActorContext::new("dispatcher", [ActorRole::Dispatcher]), &merge).await.unwrap();
 
     let report = matcher.run_cycle(token).await.unwrap();
-    assert_eq!(report.grouped, 1, "top-up after the merge: {report:?}");
+    assert_eq!(report.grouped, 0, "the merge already covered everyone: {report:?}");
     let mut live: Vec<(i64, String)> =
         ctx.pickups("big").await.into_iter().filter(|p| p.2 != "CANCELLED").map(|p| (p.1, p.2)).collect();
     live.sort();
-    assert_eq!(live, vec![(3, "ASSIGNED".to_string()), (3, "QUEUED".to_string())], "the moved ambulance carries 3, one more for the other 3");
+    assert_eq!(live, vec![(2, "QUEUED".to_string()), (4, "ASSIGNED".to_string())], "the moved ambulance fills its 4 seats, one more pickup for the other 2");
     ctx.assert_no_overbooking().await;
     ctx.cleanup().await;
 }

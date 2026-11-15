@@ -24,21 +24,16 @@ pub const ELIGIBLE_HIGHWAYS: &[&str] = &[
     "track",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryPolicy {
     /// Keep all segments from eligible ways regardless of boundary.
     All,
     /// Keep segment if at least one of its geometry nodes falls inside the boundary polygon.
+    #[default]
     Intersect,
     /// Keep segment only if both endpoint junctions fall inside the boundary polygon.
     StrictInside,
-}
-
-impl Default for BoundaryPolicy {
-    fn default() -> Self {
-        Self::Intersect
-    }
 }
 
 impl fmt::Display for BoundaryPolicy {
@@ -297,12 +292,9 @@ pub fn infer_access(tags: &HashMap<String, String>, road_class: &str) -> AccessF
 
     let hgv_allowed = if let Some(h) = hgv {
         h == "yes" || h == "designated" || h == "delivery"
-    } else if !motorcar_allowed {
-        false
-    } else if road_class == "track" || road_class == "service" {
-        false
     } else {
-        true
+        // Untagged: heavy vehicles go where cars go, except tracks and service roads.
+        motorcar_allowed && road_class != "track" && road_class != "service"
     };
 
     AccessFlags {
@@ -317,9 +309,9 @@ pub fn infer_baseline_status(tags: &HashMap<String, String>, road_class: &str, a
     let access_val = tags.get("access").map(|s| s.as_str()).unwrap_or("");
     let surface_val = tags.get("surface").map(|s| s.as_str()).unwrap_or("");
 
-    if !access.emergency && !access.motorcar {
-        BaselineStatus::Unsuitable
-    } else if road_class == "track" || surface_val == "dirt" || surface_val == "sand" || surface_val == "ground" {
+    let no_vehicle_access = !access.emergency && !access.motorcar;
+    let unpaved = road_class == "track" || surface_val == "dirt" || surface_val == "sand" || surface_val == "ground";
+    if no_vehicle_access || unpaved {
         BaselineStatus::Unsuitable
     } else if access_val == "private" || access_val == "permit" || access_val == "destination" {
         BaselineStatus::Restricted

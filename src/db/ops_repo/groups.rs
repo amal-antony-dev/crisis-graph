@@ -7,8 +7,9 @@
 //!
 //! Each task of a planned incident carries its own `persons`, used for seats
 //! and drop-off beds. If the incident's headcount later rises (a follow-up
-//! call or a merge), [`OpsRepository::coverage_gaps`] finds the people not
-//! yet covered and [`OpsRepository::top_up_group`] adds vehicles for them.
+//! call), [`OpsRepository::coverage_gaps`] finds the people not yet covered
+//! and [`OpsRepository::top_up_group`] adds vehicles for them. A merge covers
+//! its own headcount in the merge transaction (`cover_merged_headcount`).
 
 use neo4rs::query;
 use serde_json::json;

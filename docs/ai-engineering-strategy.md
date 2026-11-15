@@ -1,7 +1,18 @@
 # CrisisGraph AI engineering strategy
 
-Status: Architecture decision; V3 extraction integration in progress
+Status: Architecture decision, kept as a dated record
 Date: 2026-09-22
+
+> **Update, 2026-11-15.** The decision stands: no agent controls the incident
+> workflow, and the Escalation Copilot was not built. This document was written
+> while the first all-in-one server was in use and the V3 adapter was the
+> candidate. Since then the pipeline was rebuilt as separate roles
+> (`architecture.md`), SFT-V4 replaced V3
+> (`../ml/reports/qwen3-4b-qlora-sft-v4-evaluation.md`), and steps 1 to 4 of the
+> implementation sequence below were delivered in a different form: hazards are
+> operator-recorded `:Hazard` records, and reservations are held, verified and
+> then committed. Steps 5 to 10 (the copilot) remain future work. The numbers
+> below are the ones known on the original date.
 
 ## Decision
 
@@ -23,8 +34,8 @@ with one orchestrated copilot and split distinct capabilities through tools.
 Split it into multiple agents only when measurements show a real need for
 independent contexts, permissions, parallel work, or failure isolation.
 
-The existing Rust `CrisisOrchestrator` is a deterministic pipeline coordinator.
-It is not an AI agent and should not be replaced by one.
+The Rust pipeline is a deterministic coordinator. It is not an AI agent and
+should not be replaced by one.
 
 ## Why the fine-tuning experiment is justified
 

@@ -2,8 +2,9 @@
 //! idempotent, so all roles run this at startup. Only uniqueness constraints
 //! and indexes are used, which Neo4j Community supports.
 //!
-//! The legacy `:Incident`, `:IncidentAuditEvent` and `:ResourceReservation`
-//! schema is left untouched while both pipelines coexist.
+//! Incidents use the `:OpsIncident` label. The name dates from when the
+//! first, all-in-one server kept its own `:Incident` nodes in the same
+//! database; `migrate_ops --drop-legacy` removes what that server left.
 
 use neo4rs::query;
 
@@ -54,8 +55,6 @@ const STATEMENTS: &[&str] = &[
      FOR (p:ProcessedEvent) REQUIRE (p.consumer, p.event_id) IS UNIQUE",
     "CREATE CONSTRAINT ops_overlay_state_dataset_unique IF NOT EXISTS \
      FOR (o:OverlayState) REQUIRE o.dataset IS UNIQUE",
-    // New-pipeline incidents use :OpsIncident while the legacy console still
-    // reads every :Incident (renamed to :Incident at legacy removal, M9).
     "CREATE CONSTRAINT ops_incident_id_unique IF NOT EXISTS \
      FOR (i:OpsIncident) REQUIRE i.incident_id IS UNIQUE",
     "CREATE POINT INDEX ops_ops_incident_location IF NOT EXISTS \
@@ -85,8 +84,6 @@ const STATEMENTS: &[&str] = &[
     // Spatial
     "CREATE POINT INDEX ops_vehicle_position IF NOT EXISTS \
      FOR (v:Vehicle) ON (v.position)",
-    "CREATE POINT INDEX ops_incident_location IF NOT EXISTS \
-     FOR (i:Incident) ON (i.location)",
     // Lookups
     "CREATE INDEX ops_report_device_received IF NOT EXISTS \
      FOR (r:Report) ON (r.device_id, r.received_at)",

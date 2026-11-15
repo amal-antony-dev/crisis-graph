@@ -1,16 +1,14 @@
 pub mod triage;
-pub mod dispatch;
-pub mod state;
-pub mod control_plane;
+pub mod actor;
+pub mod readiness;
 pub mod waterfall;
 pub mod ops;
 pub mod victim;
 pub mod hazard;
 
 pub use triage::*;
-pub use dispatch::*;
-pub use state::*;
-pub use control_plane::*;
+pub use actor::*;
+pub use readiness::*;
 pub use waterfall::*;
 pub use ops::*;
 pub use victim::*;
