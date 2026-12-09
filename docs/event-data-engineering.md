@@ -231,17 +231,86 @@ Kerala from Radarsat-2 and Sentinel-1A images taken at 18:30 on 21 Aug 2018, iss
 Aluva barely flooded, against NIUA's finding that every Aluva ward but one was flooded. It is
 kept as a **recession-state** observation, useful for how long roads stay closed.
 
-**Next, in order:**
+**Search for a peak observation (2026-12-10). None exists in open data:**
 
-1. Look for peak-date extent data already processed: the Dartmouth Flood Observatory's
-   event 4663 files, and the inundation map from Michigan Tech and the University of Kerala.
-2. Check the Sentinel-1 archive for passes over Aluva on 15 to 18 Aug 2018. If one exists,
-   map water ourselves: threshold the radar backscatter, then subtract the normal water
-   extent.
-3. If no peak image exists, model the extent from terrain: height above the nearest
-   drainage, from a 30 m DEM, with the cut-off calibrated to the record (NIUA's wards, the
-   CWC peak levels). The result is labelled `modelled`, with the calibration as a written
-   assumption.
+- *Sentinel-1:* the ASF archive search API (no account needed) lists every acquisition
+  over the pilot centre between 5 and 28 Aug 2018: 9 Aug 06:10 IST (before the flood),
+  21 Aug 06:10 and 18:36 IST, then 27 Aug. **Nothing between 10 and 20 Aug.** The NRSC map
+  uses the 21 Aug evening pass.
+- *Dartmouth Flood Observatory, event 4663:* the event page returns HTTP 404, so its
+  "in preparation" files are not available.
+- *Michigan Tech and University of Kerala map:* a news page with an image only and no GIS
+  data. It is based on Sentinel (the same 21 Aug passes) and covers Kuttanad, the Thrissur
+  kole lands and the backwaters, not Ernakulam.
+- *Others:* optical satellites (Sentinel-2, Landsat) were blinded by monsoon cloud;
+  Radarsat-2 is commercial.
+
+**Method chosen: a terrain model, calibrated to the record** (decision ED-10). Model the
+peak extent from terrain as height above nearest drainage (HAND), using a 30 m DEM. Choose
+the water threshold that best agrees with places the record says were flooded or stayed
+dry at the peak. Label the result `modelled`, and keep the calibration and its score as a
+written assumption.
+
+**Elevation data:**
+
+| Item | Value |
+|---|---|
+| DEM | Copernicus GLO-30 (a surface model: includes trees and buildings), tiles `N09_00_E076_00` and `N10_00_E076_00`, from the public AWS bucket `copernicus-dem-30m` |
+| MD5 | `8420881ce0b6e33d3911d57177f70b52` and `fae823c674baa66f883e10d1df5ca9f7`, matching the S3 ETags |
+| Processing | Mosaic (`gdalbuildvrt`); crop to 76.135–76.578 E, 9.888–10.328 N (the pilot plus about 11 km); reproject to UTM 43N (EPSG:32643) at 30 m, bilinear, nodata −9999 (`gdalwarp`). Grid: 1,625 × 1,629 cells |
+| Tools | `pysheds` 0.5 (numpy pinned below 2.4, since pysheds still calls `np.in1d`), `rasterio`, GDAL |
+
+**HAND, step by step (prototype, 2026-12-10):**
+
+1. *Drainage from flow accumulation alone failed.* The largest catchment inside the window is
+   207 km², while the Periyar drains about 5,000 km² at Aluva. Accumulation only counts cells
+   inside the window, and on the flat delta the surface model's flow paths do not follow the
+   real channels.
+2. *Stream burning.* Rasterise OSM `waterway=river` lines and `water=river` polygons onto the
+   grid (70,702 cells), and lower the DEM along them by 20 m, so routed flow follows the real
+   channels. Irrigation canals (726 km) are excluded: they follow contours and are often
+   raised, so they do not drain floodwater.
+3. Fill pits and depressions, resolve flats, D8 flow directions on the burned surface.
+4. HAND is each cell's height above the river cell it drains to, measured on the *unburned*
+   DEM and clipped at 0.
+5. Two defects found and fixed on the way:
+   - the cropped DEM had no nodata value, so pysheds assumed 0 and treated every cell at sea
+     level as missing (this area has backwaters at and below 0 m);
+   - HAND measured on the raw DEM went down to −17 m in pits.
+
+**Calibration against the record (prototype, GLO-30):** every target comes from a claim.
+
+| Target | Claim | Test |
+|---|---|---|
+| NH 544 and SH 16 in Aluva inundated | C2018-0055 | some segments of each, inside Aluva municipality, are below the threshold |
+| Aluva railway station not affected | C2018-0056 | HAND at the station is above the threshold |
+| More than 50% of Aluva's buildings affected | C2018-0106 (added, grounded on page 16) | share of OSM buildings (804 in the municipality) below the threshold > 50% |
+| UC College relief camp dry | C2018-0064 | above |
+| CIAL and Aluva Manappuram flooded | C2018-0004 to 0007, 0060 | below |
+
+Result: **no single threshold satisfies all targets on GLO-30.**
+
+| Threshold (m above river) | Buildings flooded | NH 544 in Aluva | SH 16 in Aluva | Station dry |
+|---|---|---|---|---|
+| 8 | 49% | 100% | 0% | yes |
+| 9 | 57% | 100% | 0% | no |
+| 15 to 20 | 76 to 86% | 100% | 5 to 59% | no |
+
+- The building target needs at least 9 m, and the station target at most 8.8 m.
+- SH 16 in Aluva shows as dry until 15 m.
+- Both failures are what a surface model predicts: at 30 m, roofs, tree canopy and the
+  station structure raise the "ground" exactly where these statements apply.
+- The next step is a bare-earth DEM. FABDEM is this same Copernicus data with trees and
+  buildings removed. It is distributed as a 1.3 GB block of 10° × 10° tiles and licensed
+  CC BY-NC-SA 4.0 (non-commercial). This is an owner decision.
+
+Point labels were also weaker than expected. "People came from Desom to the camp" does not
+mean Desom's centre point flooded. The Muttom point is an elevated metro station, not the
+flooded yard beside it. The calibration therefore relies on NIUA's statements about Aluva,
+which are about the area itself.
+
+Prototype scripts: `docs/internal/aluva-floods/flood-prototypes/`. They move into the package
+once the DEM is chosen.
 
 ## Tests
 
@@ -264,4 +333,5 @@ The tests never read the 2018 record or its source texts. They cover:
 - Several localities exist in OSM only through facilities named after them (`approximate`).
 - Aluva's wards are not available as polygons. NIUA's ward-level impact classes can only
   weight SOS inside the town once its ward map (Figure 8) is digitised.
-- The flood extent is still open (stage 4b).
+- The flood extent is still open (stage 4b). HAND ignores flow dynamics (backwater from the
+  estuary, embankments, drains); a surface model inflates it under canopy and buildings.

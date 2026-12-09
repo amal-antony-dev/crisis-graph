@@ -15,6 +15,7 @@ decision is never edited away: a later one supersedes it, and both stay.
 | ED-07 | 2026-11-29 | Place names match exactly after normalisation, never fuzzily | Accepted |
 | ED-08 | 2026-12-10 | The scenario's area unit is the local body, not the Aluva ward | Accepted |
 | ED-09 | 2026-12-10 | The NRSC map of 21 Aug is not the peak flood extent | Accepted; supersedes part of 2026-11-30 decision "digitise the NRSC map first" |
+| ED-10 | 2026-12-10 | The peak extent is modelled from terrain (HAND), calibrated to the record | Accepted |
 
 ---
 
@@ -141,3 +142,37 @@ above nearest drainage), calibrated to the record and labelled `modelled`.
 **Consequences.** More work than digitising, but option (a) would have produced a scenario
 in which Aluva barely flooded, contradicting the record (every Aluva ward but one flooded,
 per NIUA).
+
+## ED-10: model the peak extent from terrain, calibrated to the record
+
+**Context.** ED-09 ranked three ways to get the peak extent. The first two failed:
+
+- Sentinel-1 has no acquisition over Aluva between 10 and 20 Aug 2018 (ASF archive
+  search);
+- the Dartmouth Flood Observatory's event page returns 404;
+- the Michigan Tech and University of Kerala map is an image of other regions, built
+  from the same 21 Aug passes.
+
+**Options.**
+
+- (a) Use the 21 Aug extent and scale it up by hand: arbitrary.
+- (b) Hydraulic modelling (HEC-RAS 2D, as in the IISc study the CWC cites): needs channel
+  cross-sections and boundary flows we do not have, and weeks of work.
+- (c) Height above nearest drainage (HAND) from a 30 m DEM, thresholded. The threshold is
+  calibrated against places the record says were flooded or dry at the peak.
+
+**Decision.** (c). HAND is a standard, documented proxy for flood-prone ground. The
+calibration turns record statements into a measurable fit. Examples: Muttom metro yard
+flooded; the Chowara pump house hit; Aluva railway station used as a dry landing point;
+the UC College camp dry; NIUA's ward 13 on high ground and unflooded.
+
+**Consequences.**
+
+- The extent is labelled `modelled`, never observed. The threshold, the calibration set
+  and the agreement score are written down as an assumption.
+- Calibration points must come from claims. Several are still leads whose news sources
+  need saving and grounding, so the final threshold waits for review.
+- The 21 Aug NRSC map stays as an observed lower bound: what was still wet 4 to 5 days
+  later must be inside the modelled peak.
+- HAND ignores flow dynamics: backwater, embankments and drains. That is a stated
+  limitation.

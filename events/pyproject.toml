@@ -9,6 +9,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+flood = [
+    "numpy>=2,<2.4",  # pysheds 0.5 calls np.in1d, removed in numpy 2.4
+    "rasterio>=1.4,<2",
+    "pysheds>=0.4,<1",
+]
 dev = [
     "pytest>=8.4,<9",
     "ruff>=0.12,<1",
