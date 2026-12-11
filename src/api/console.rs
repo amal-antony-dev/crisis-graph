@@ -70,6 +70,8 @@ pub fn console_routes(state: ConsoleApiState) -> Router {
         .route("/api/v1/queue", get(queue))
         .route("/api/v1/alerts", get(alerts))
         .route("/api/v1/hazards/active", get(active_hazards))
+        .route("/api/v1/hazards/areas", get(active_areas))
+        .route("/api/v1/hazards/areas/{area_id}", get(area_geometry))
         .route("/api/v1/segments/near", get(segments_near))
         .route("/api/v1/system", get(system))
         .route("/api/v1/dispatch", post(dispatch))
@@ -121,19 +123,35 @@ async fn route_geojson(state: &ConsoleApiState, incident_id: &str) -> Result<Opt
         if let Some(text) = leg["route_json"].as_str() {
             let route: RouteResult = serde_json::from_str(text)?;
             let line = state.state.get_junction_coordinates(&route.path).await?;
+            // A boat launched in place (M11) has a water approach, not a road.
+            let launched = route.segment_path.is_empty()
+                && route.detour_reason.as_deref().is_some_and(|r| r.starts_with("launched in place"));
+            let properties = if launched {
+                json!({ "kind": "water", "mode": "Approach", "verified": false, "task_kind": leg["kind"],
+                        "distance_km": route.total_distance_km, "travel_time_s": route.total_travel_time_s })
+            } else {
+                json!({ "kind": "route", "task_kind": leg["kind"], "task_status": leg["status"],
+                        "distance_km": route.total_distance_km, "travel_time_s": route.total_travel_time_s,
+                        "segments": route.segment_path.len() })
+            };
             features.push(json!({
                 "type": "Feature",
                 "geometry": { "type": "LineString", "coordinates": line },
-                "properties": { "kind": "route", "task_kind": leg["kind"], "task_status": leg["status"],
-                                "distance_km": route.total_distance_km, "travel_time_s": route.total_travel_time_s,
-                                "segments": route.segment_path.len() },
+                "properties": properties,
             }));
         }
         if let Some(text) = leg["water_legs_json"].as_str() {
             let water: Vec<Value> = serde_json::from_str(text)?;
             for part in water {
-                let waypoints: Vec<String> = serde_json::from_value(part["waypoints"].clone()).unwrap_or_default();
-                let line = state.state.get_junction_coordinates(&waypoints).await?;
+                // Across a flood area (M11) the leg carries its own path;
+                // along flooded roads it is a list of junctions.
+                let line = match part["path"].as_array() {
+                    Some(path) => path.clone(),
+                    None => {
+                        let waypoints: Vec<String> = serde_json::from_value(part["waypoints"].clone()).unwrap_or_default();
+                        state.state.get_junction_coordinates(&waypoints).await?.into_iter().map(|p| json!(p)).collect()
+                    }
+                };
                 features.push(json!({
                     "type": "Feature",
                     "geometry": { "type": "LineString", "coordinates": line },
@@ -272,6 +290,43 @@ async fn active_hazards(State(state): State<ConsoleApiState>) -> Response {
     Json(json!({ "dataset": dataset, "overlay_version": version,
                  "geojson": { "type": "FeatureCollection", "features": features } }))
     .into_response()
+}
+
+/// Active flood areas (M11), without geometry (open read for the console).
+async fn active_areas(State(state): State<ConsoleApiState>) -> Response {
+    let dataset = state.dataset().to_string();
+    let (versions, areas) =
+        match tokio::try_join!(state.repo.overlay_versions(&dataset), state.repo.active_flood_areas(&dataset)) {
+            Ok(result) => result,
+            Err(error) => return repo_error(&error),
+        };
+    let now = Utc::now();
+    let areas: Vec<Value> = areas
+        .iter()
+        .map(|a| {
+            let mut body = super::hazards::area_body(a);
+            body["in_force"] = json!(a.in_force_at(now));
+            body
+        })
+        .collect();
+    Json(json!({ "dataset": dataset, "overlay_version": versions.0, "area_version": versions.1, "areas": areas }))
+        .into_response()
+}
+
+/// One flood area as a GeoJSON Feature, for the map.
+async fn area_geometry(State(state): State<ConsoleApiState>, Path(area_id): Path<String>) -> Response {
+    match state.repo.flood_area_geometry(&area_id).await {
+        Ok(Some((area, geometry))) => {
+            let geometry: Value = match serde_json::from_str(&geometry) {
+                Ok(geometry) => geometry,
+                Err(error) => return internal(error.into()),
+            };
+            Json(json!({ "type": "Feature", "geometry": geometry, "properties": super::hazards::area_body(&area) }))
+                .into_response()
+        }
+        Ok(None) => not_found("flood area not found"),
+        Err(error) => repo_error(&error),
+    }
 }
 
 #[derive(Debug, Deserialize)]

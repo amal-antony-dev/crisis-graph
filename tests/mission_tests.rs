@@ -29,7 +29,9 @@ use crisis_graph::db::{
 };
 use crisis_graph::graph::GraphSnapshot;
 use crisis_graph::matcher::{CycleReport, Matcher};
-use crisis_graph::models::{ActorContext, ActorRole, HazardCommand, HazardSource, HazardStatus};
+use crisis_graph::models::{
+    ActorContext, ActorRole, FloodAreaCommand, FloodAreaOutcome, HazardCommand, HazardSource, HazardStatus,
+};
 use crisis_graph::sim::SimDriver;
 
 struct Ctx {
@@ -158,6 +160,30 @@ impl Ctx {
         }
     }
 
+    /// Apply a rectangular flood area `[west, south, east, north]` (degrees).
+    async fn area(&self, name: &str, rect: [f64; 4], supersedes: Option<String>) -> String {
+        let [w, s, e, n] = rect;
+        let outcome = self
+            .repo
+            .apply_flood_area(
+                &ActorContext::new("verifier", [ActorRole::HazardVerifier]),
+                &FloodAreaCommand {
+                    request_id: self.id(&format!("area-{name}")),
+                    dataset: self.dataset.clone(),
+                    geometry: serde_json::json!({"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}),
+                    label: format!("test area {name}"),
+                    valid_until: Some(Utc::now() + chrono::Duration::hours(2)),
+                    reason: "flood extent".into(),
+                    source: HazardSource::Operator,
+                    supersedes,
+                },
+            )
+            .await
+            .unwrap();
+        let FloodAreaOutcome::Applied { area, .. } = outcome else { panic!("{outcome:?}") };
+        area.area_id
+    }
+
     /// An approved incident at `junction` with a queued road pickup.
     async fn incident(&self, name: &str, junction: &str, headcount: i64, asset: &str) -> String {
         let id = self.id(&format!("I-{name}"));
@@ -242,6 +268,7 @@ impl Ctx {
             "MATCH (a:AuditEvent) WHERE a.aggregate_id STARTS WITH $d DETACH DELETE a",
             "MATCH (e:OutboxEvent) WHERE e.aggregate_id STARTS WITH $d OR e.payload_json CONTAINS $d DELETE e",
             "MATCH (h:Hazard {dataset: $d}) OPTIONAL MATCH (h)-[:HAS_AUDIT_EVENT]->(a:AuditEvent) DETACH DELETE h, a",
+            "MATCH (f:FloodArea {dataset: $d}) OPTIONAL MATCH (f)-[:HAS_AUDIT_EVENT]->(a:AuditEvent) DETACH DELETE f, a",
             "MATCH (o:OverlayState {dataset: $d}) DELETE o",
             "MATCH (f:LeaseFence) WHERE f.name = 'matcher:' + $d DELETE f",
             "MATCH (s:Shelter {dataset: $d}) DETACH DELETE s",
@@ -456,4 +483,204 @@ async fn simulated_driver_runs_a_boat_then_road_mission() {
     let status: String = ctx.value("MATCH (i:OpsIncident {incident_id: $id}) RETURN i.status AS v", &[("id", incident.clone().into())]).await;
     assert_eq!(status, "COMPLETED");
     ctx.cleanup().await;
+}
+
+// ------------------------------------------------------------ M11: flood areas
+
+/// D, F and E under water; the area's south edge is 30 m north of B, so B
+/// (dry, reachable by road, a road back to the shelter at A) is on its shore.
+const AREA_D_TO_E: [f64; 4] = [76.005, 10.00027, 76.015, 10.035];
+/// The same water, ending 330 m short of E: E is a dry pocket by the water.
+const AREA_SHORT_OF_E: [f64; 4] = [76.005, 10.00027, 76.015, 10.027];
+/// The same water, its edge 555 m from B: no usable shore.
+const AREA_NO_SHORE: [f64; 4] = [76.005, 10.005, 76.015, 10.035];
+/// The water has risen over B and up to 33 m from A.
+const AREA_RISEN: [f64; 4] = [76.0003, 9.995, 76.015, 10.035];
+
+/// Two separate flooded roads are a fragmented cut on roads alone; across a
+/// flood area the boat crosses the water to B (terminal plan).
+#[tokio::test]
+async fn a_flood_area_turns_a_fragmented_cut_into_a_boat_mission() {
+    let Some(ctx) = setup().await else { return };
+    ctx.area("1", AREA_D_TO_E, None).await;
+    let island = ctx.incident("far", "E", 2, "AMBULANCE").await;
+    let matcher = ctx.matcher().await;
+    let report = ctx.cycle(&matcher).await;
+    let staging: String = ctx.value("MATCH (i:OpsIncident {incident_id: $id}) RETURN i.staging_junction_id AS v", &[("id", island.clone().into())]).await;
+    let (water, _, _) = ctx.task_of(&island, "WATER_EXTRACTION").await;
+    let (topology, area_version, legs): (String, i64, String) = (
+        ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.topology AS v", &[("t", water.clone().into())]).await,
+        ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.area_version AS v", &[("t", water.clone().into())]).await,
+        ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.water_legs_json AS v", &[("t", water.clone().into())]).await,
+    );
+    let legs: Value = serde_json::from_str(&legs).unwrap();
+    let road = ctx.task_of(&island, "ROAD_EVACUATION").await;
+    ctx.cleanup().await;
+
+    assert_eq!(report.converted, 1, "{report:?}");
+    assert_eq!(staging, ctx.id("JB"));
+    assert_eq!(topology, "AREA_TERMINAL");
+    assert_eq!(area_version, 1);
+    assert_eq!(legs.as_array().unwrap().len(), 1);
+    assert_eq!(legs[0]["mode"], "Watercraft");
+    assert_eq!(legs[0]["verified"], false);
+    assert!(legs[0]["path"].as_array().unwrap().len() >= 2, "a path to draw");
+    let km = legs[0]["distance_km"].as_f64().unwrap();
+    assert!((3.0..4.0).contains(&km), "about 3.3 km of water from E to B: {km}");
+    assert_eq!(road.1, "PENDING_TRIGGER");
+}
+
+/// Victims on a dry pocket near the water: the boat lands and the crew walks.
+#[tokio::test]
+async fn victims_on_a_dry_pocket_get_a_landing_and_a_walk() {
+    let Some(ctx) = setup().await else { return };
+    ctx.area("1", AREA_SHORT_OF_E, None).await;
+    let pocket = ctx.incident("pocket", "E", 2, "AMBULANCE").await;
+    let matcher = ctx.matcher().await;
+    let report = ctx.cycle(&matcher).await;
+    let (water, _, _) = ctx.task_of(&pocket, "WATER_EXTRACTION").await;
+    let topology: String = ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.topology AS v", &[("t", water.clone().into())]).await;
+    let legs: String = ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.water_legs_json AS v", &[("t", water.into())]).await;
+    let legs: Value = serde_json::from_str(&legs).unwrap();
+    ctx.cleanup().await;
+
+    assert_eq!(report.converted, 1, "{report:?}");
+    assert_eq!(topology, "AREA_ISLAND");
+    assert_eq!(legs.as_array().unwrap().len(), 2);
+    assert_eq!((legs[0]["mode"].as_str(), legs[1]["mode"].as_str()), (Some("Watercraft"), Some("FootWading")));
+    let walk_km = legs[1]["distance_km"].as_f64().unwrap();
+    assert!((0.25..0.45).contains(&walk_km), "about 330 m on foot: {walk_km}");
+}
+
+/// No usable shore point (and no road corridor): escalated, not guessed.
+#[tokio::test]
+async fn no_usable_shore_escalates_no_surface_route() {
+    let Some(ctx) = setup().await else { return };
+    ctx.area("1", AREA_NO_SHORE, None).await;
+    let far = ctx.incident("far", "E", 2, "AMBULANCE").await;
+    let matcher = ctx.matcher().await;
+    let report = ctx.cycle(&matcher).await;
+    let escalations: Vec<String> = ctx.value("MATCH (t:Task {task_id: $t}) RETURN coalesce(t.escalations, []) AS v", &[("t", format!("{far}/T").into())]).await;
+    ctx.cleanup().await;
+
+    assert_eq!(report.converted, 0);
+    assert_eq!(escalations, vec!["NO_SURFACE_ROUTE".to_string()]);
+}
+
+/// A boat already in the water launches in place: no road route, no
+/// verification, an approach estimate across the water.
+#[tokio::test]
+async fn a_boat_in_the_water_launches_in_place() {
+    let Some(ctx) = setup().await else { return };
+    ctx.area("1", AREA_D_TO_E, None).await;
+    ctx.run("MATCH (v:Vehicle {vehicle_id: $d + '/BOAT-1'}) SET v.junction_id = $d + '/JD'", &[]).await;
+    let far = ctx.incident("far", "E", 2, "AMBULANCE").await;
+    let matcher = ctx.matcher().await;
+    let first = ctx.cycle(&matcher).await;
+    let second = ctx.cycle(&matcher).await;
+    let (water, status, _) = ctx.task_of(&far, "WATER_EXTRACTION").await;
+    let route: String = ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.route_json AS v", &[("t", water.clone().into())]).await;
+    let route: Value = serde_json::from_str(&route).unwrap();
+    let vehicle: String = ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.assigned_vehicle_id AS v", &[("t", water.into())]).await;
+    ctx.cleanup().await;
+
+    assert_eq!(first.converted, 1, "{first:?}");
+    assert_eq!(second.assigned.len(), 1, "{second:?}");
+    assert_eq!(status, "ASSIGNED");
+    assert_eq!(vehicle, ctx.id("BOAT-1"));
+    assert!(route["segment_path"].as_array().unwrap().is_empty(), "no road for a boat launched in place");
+    assert!(route["detour_reason"].as_str().unwrap().contains("launched in place"));
+    assert!(route["total_travel_time_s"].as_f64().unwrap() > 0.0);
+}
+
+/// The water rises between the plan and the boat's commit: the boat leg is
+/// planned again on the new areas (staging moves from B, now under water, to
+/// A) before any boat is committed.
+#[tokio::test]
+async fn changed_flood_areas_re_plan_the_boat_leg_before_commit() {
+    let Some(ctx) = setup().await else { return };
+    let first_area = ctx.area("1", AREA_D_TO_E, None).await;
+    let far = ctx.incident("far", "E", 2, "AMBULANCE").await;
+    // Three road legs (45 people): a re-plan moves them all, and counts once.
+    // Two large boats, so both boat legs reach the commit.
+    let crowd = ctx.incident("crowd", "E", 45, "EVAC_TRUCK").await;
+    ctx.run("MATCH (v:Vehicle {vehicle_id: $d + '/BOAT-1'}) SET v.capacity_persons = 50", &[]).await;
+    ctx.run(
+        "MATCH (s:Shelter {id: $d + '/S_A'}) \
+         CREATE (:Vehicle {vehicle_id: $d + '/BOAT-2', asset_type: 'RESCUE_BOAT', org: 'test', capacity_persons: 50, \
+             status: 'AVAILABLE', version: 0, home_shelter_id: s.id, junction_id: $d + '/JA', \
+             created_at: datetime(), updated_at: datetime()})-[:BASED_AT]->(s)",
+        &[],
+    )
+    .await;
+    let matcher = ctx.matcher().await;
+    let converted = ctx.cycle(&matcher).await;
+    ctx.area("2", AREA_RISEN, Some(first_area)).await;
+    matcher.snapshot().refresh().await.unwrap();
+    let replanned = ctx.cycle(&matcher).await;
+    let staging: String = ctx.value("MATCH (i:OpsIncident {incident_id: $id}) RETURN i.staging_junction_id AS v", &[("id", far.clone().into())]).await;
+    let (water, status_after_replan, _) = ctx.task_of(&far, "WATER_EXTRACTION").await;
+    let road = ctx.task_of(&far, "ROAD_EVACUATION").await;
+    let road_target: String = ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.target_junction_id AS v", &[("t", road.0.clone().into())]).await;
+    let area_version: i64 = ctx.value("MATCH (t:Task {task_id: $t}) RETURN t.area_version AS v", &[("t", water.clone().into())]).await;
+    let alerts: i64 = ctx.value("MATCH (e:OutboxEvent {type: 'MISSION_REPLANNED', aggregate_id: $id}) RETURN count(e) AS v", &[("id", far.clone().into())]).await;
+    let crowd_targets: Vec<String> = ctx.value("MATCH (:OpsIncident {incident_id: $id})-[:HAS_TASK]->(t:Task {kind: 'ROAD_EVACUATION'}) RETURN collect(t.target_junction_id) AS v", &[("id", crowd.clone().into())]).await;
+    let crowd_alerts: i64 = ctx.value("MATCH (e:OutboxEvent {type: 'MISSION_REPLANNED', aggregate_id: $id}) RETURN count(e) AS v", &[("id", crowd.clone().into())]).await;
+    let assigned = ctx.cycle(&matcher).await;
+    let (_, status_final, _) = ctx.task_of(&far, "WATER_EXTRACTION").await;
+    ctx.cleanup().await;
+
+    assert_eq!(converted.converted, 2);
+    assert!(replanned.assigned.is_empty(), "no boat committed on the old plan: {replanned:?}");
+    assert_eq!(status_after_replan, "QUEUED");
+    assert_eq!(staging, ctx.id("JA"), "B is under water now; A is on the new shore");
+    assert_eq!(road_target, ctx.id("JA"), "the waiting road leg moves too");
+    assert_eq!(area_version, 2);
+    assert_eq!(alerts, 1);
+    assert_eq!(crowd_targets.len(), 3);
+    assert!(crowd_targets.iter().all(|t| *t == ctx.id("JA")), "every road leg moves: {crowd_targets:?}");
+    assert_eq!(crowd_alerts, 1, "one re-plan, not one per road leg");
+    assert_eq!(assigned.assigned.len(), 2, "{assigned:?}");
+    assert_eq!(status_final, "ASSIGNED");
+}
+
+/// The road leg follows the group-plan rule (T8): a group too big for the
+/// requested ambulance gets a truck; a group too big for one truck gets
+/// several road legs, released together by one trigger and moved together
+/// by a re-plan.
+#[tokio::test]
+async fn the_road_leg_fits_the_group() {
+    let Some(ctx) = setup().await else { return };
+    let six = ctx.incident("six", "D", 6, "AMBULANCE").await;
+    let crowd = ctx.incident("crowd", "D", 45, "EVAC_TRUCK").await;
+    let matcher = ctx.matcher().await;
+    let report = ctx.cycle(&matcher).await;
+    let road_legs = |incident: String| {
+        let ctx = &ctx;
+        async move {
+            ctx.value::<Vec<Vec<Value>>>(
+                "MATCH (:OpsIncident {incident_id: $id})-[:HAS_TASK]->(t:Task {kind: 'ROAD_EVACUATION'}) \
+                 WITH t ORDER BY coalesce(t.persons, 0) DESC, t.task_id \
+                 RETURN collect([t.required_asset, t.persons, t.status]) AS v",
+                &[("id", incident.into())],
+            )
+            .await
+        }
+    };
+    let six_legs = road_legs(six.clone()).await;
+    let crowd_legs = road_legs(crowd.clone()).await;
+    let boat = ctx.task_of(&crowd, "WATER_EXTRACTION").await;
+    let aboard = TriggerCommand { request_id: ctx.id("aboard"), task_id: boat.0.clone(), expected_version: boat.2, reason: "EARLY".into() };
+    let triggered = ctx.repo.trigger_road_leg(&dispatcher(), &aboard).await.unwrap();
+    let crowd_after = road_legs(crowd.clone()).await;
+    ctx.cleanup().await;
+
+    assert_eq!(report.converted, 2, "{report:?}");
+    assert_eq!(six_legs, vec![vec![Value::from("EVAC_TRUCK"), Value::Null, Value::from("PENDING_TRIGGER")]],
+               "6 people do not fit a 4-seat ambulance: one truck");
+    let shares: Vec<Value> = crowd_legs.iter().map(|l| l[1].clone()).collect();
+    assert_eq!(shares, vec![Value::from(20), Value::from(20), Value::from(5)], "45 people in 20-seat trucks");
+    assert!(crowd_legs.iter().all(|l| l[0] == "EVAC_TRUCK" && l[2] == "PENDING_TRIGGER"));
+    assert_eq!(triggered.outcome["triggered_tasks"].as_array().unwrap().len(), 3, "one trigger sends every road leg");
+    assert!(crowd_after.iter().all(|l| l[2] == "QUEUED"));
 }

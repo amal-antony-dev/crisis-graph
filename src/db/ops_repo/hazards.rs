@@ -263,7 +263,7 @@ fn active_key(dataset: &str, segment_id: &str) -> String {
 }
 
 /// Lock the dataset's overlay state and return its next version.
-async fn lock_next_version(txn: &mut Txn, dataset: &str) -> Result<u64, OpsRepoError> {
+pub(super) async fn lock_next_version(txn: &mut Txn, dataset: &str) -> Result<u64, OpsRepoError> {
     let row = txn_first_row(
         txn,
         query(

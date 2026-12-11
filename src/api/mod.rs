@@ -23,7 +23,7 @@ mod hazards;
 pub use auth::{token_hash_hex, OperatorTokens};
 pub use console::{console_routes, ConsoleApiState};
 pub use events::{event_body, event_routes, EventHub};
-pub use hazards::{hazard_routes, validate_apply, HazardApiState};
+pub use hazards::{area_body, hazard_routes, validate_apply, validate_area, HazardApiState};
 
 use crate::db::{OpsRepoError, OpsRepository};
 use crate::models::{NewReport, Report};

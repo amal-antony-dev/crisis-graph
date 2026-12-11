@@ -184,6 +184,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                             water_eta_s: 0.0,
                             boat_plan_declined: false,
                             traceparent: None,
+                            area_version: None,
+                            road_asset: None,
                         }
                     })
                     .collect();
@@ -192,7 +194,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     .map(|t| effective_tier(t.priority_rank, t.queued_at, now, 30 * 60))
                     .collect();
                 let started = Instant::now();
-                let costs = build_cost_table(&snapshot, &tasks, &vehicles, now).await?;
+                let costs = build_cost_table(&snapshot, &tasks, &vehicles, now, 8.0).await?;
                 cost_ms += started.elapsed().as_millis();
                 // Queue order: tier first, then arrival (all arrive together).
                 let mut order: Vec<usize> = (0..tasks.len()).collect();

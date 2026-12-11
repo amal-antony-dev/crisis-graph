@@ -772,6 +772,23 @@ impl RoutingGraph {
             .map(|(idx, cost)| (self.graph[idx].clone(), cost))
             .collect())
     }
+    /// Cost from every junction that can reach `query.origin` to it
+    /// (single-target Dijkstra on the reversed graph; `query.destination` is
+    /// ignored). The same edge costs as [`RoutingGraph::costs_from`], so a
+    /// cost here equals the forward route's total from that junction.
+    pub fn costs_to(&self, query: &RoutingQuery) -> Result<HashMap<String, f64>, PathfinderError> {
+        let target_idx = *self
+            .node_indices
+            .get(&query.origin)
+            .ok_or_else(|| PathfinderError::DestinationNotFound(query.origin.clone()))?;
+        let reversed = petgraph::visit::Reversed(&self.graph);
+        let distances = dijkstra(reversed, target_idx, None, |edge_ref| edge_cost(query, edge_ref.weight()));
+        Ok(distances
+            .into_iter()
+            .filter(|(_, cost)| cost.is_finite())
+            .map(|(idx, cost)| (self.graph[idx].clone(), cost))
+            .collect())
+    }
 }
 
 /// Cost of one edge for a query: infinite when the segment is blocked or the
@@ -1196,6 +1213,26 @@ mod tests {
             graph.costs_from(&RoutingQuery::new("Z", "")),
             Err(PathfinderError::OriginNotFound(_))
         ));
+    }
+
+    #[test]
+    fn costs_to_is_the_forward_cost_from_each_junction() {
+        let edges = vec![
+            create_edge("seg_A_B", "A", "B", 1.0, true, true),
+            create_edge("seg_B_C_narrow", "B", "C", 1.0, false, true),
+            create_edge("seg_B_D_wide", "B", "D", 2.0, true, true),
+            create_edge("seg_D_C_wide", "D", "C", 2.0, true, true),
+        ];
+        let graph = RoutingGraph::from_edges(&edges);
+        let truck_to_c = RoutingQuery::new("C", "").with_asset_type(AssetType::EvacTruck);
+        let to_c = graph.costs_to(&truck_to_c).unwrap();
+        let from_a = graph.costs_from(&RoutingQuery::new("A", "").with_asset_type(AssetType::EvacTruck)).unwrap();
+        assert!((to_c["A"] - from_a["C"]).abs() < 1e-6, "same cost both ways");
+        assert_eq!(to_c["C"], 0.0);
+        // One-way edges are followed forwards only: C reaches nothing.
+        let from_c = graph.costs_to(&RoutingQuery::new("A", "")).unwrap();
+        assert_eq!(from_c.len(), 1);
+        assert!(matches!(graph.costs_to(&RoutingQuery::new("Z", "")), Err(PathfinderError::DestinationNotFound(_))));
     }
 
     #[test]

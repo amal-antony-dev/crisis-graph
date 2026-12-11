@@ -78,6 +78,7 @@ const scenarios = {
 
 const state = {
   incidents: [], vehicles: [], shelters: [], hazards: null, overlayVersion: null, queue: null, alerts: null,
+  floodAreas: [], areaGeometry: new Map(),
   system: null, selected: null, detail: null, routes: new Map(), tracked: [], seen: new Set(),
   maps: {}, layers: {}, pending: new Set(), refreshTimer: null, fallbackPoll: null, picked: null, segments: [],
 };
@@ -275,10 +276,26 @@ async function loadHazards() {
     const { data } = await api("/hazards/active");
     state.hazards = data.geojson;
     state.overlayVersion = data.overlay_version;
+    await loadFloodAreas();
     renderHazardsOnMaps();
     renderHazardList();
   } catch (error) {
     renderFailure("hazard-list", error.message);
+  }
+}
+
+/** Active flood areas (M11): where boats can go. Geometry is fetched once per area. */
+async function loadFloodAreas() {
+  try {
+    const { data } = await api("/hazards/areas");
+    state.floodAreas = data.areas || [];
+    const keep = new Set(state.floodAreas.map((a) => a.area_id));
+    for (const id of [...state.areaGeometry.keys()]) if (!keep.has(id)) state.areaGeometry.delete(id);
+    await Promise.allSettled(state.floodAreas.filter((a) => !state.areaGeometry.has(a.area_id)).map(async (a) => {
+      state.areaGeometry.set(a.area_id, (await api(`/hazards/areas/${encodeURIComponent(a.area_id)}`)).data);
+    }));
+  } catch (_) {
+    state.floodAreas = [];
   }
 }
 
@@ -370,6 +387,7 @@ function initializeMaps() {
     L.circle(ALUVA, { radius: 10000, color: "#245c7c", weight: 1, opacity: .45, fillOpacity: .015, dashArray: "6 7" }).addTo(map);
     state.maps[id] = map;
     state.layers[id] = {
+      areas: L.layerGroup().addTo(map),
       shelters: L.layerGroup().addTo(map), hazards: L.layerGroup().addTo(map), routes: L.layerGroup().addTo(map),
       vehicles: L.layerGroup().addTo(map), pick: L.layerGroup().addTo(map),
     };
@@ -419,7 +437,14 @@ function renderVehiclesOnMaps() {
 
 function renderHazardsOnMaps() {
   if (!window.L) return;
-  Object.values(state.layers).forEach(({ hazards }) => {
+  Object.values(state.layers).forEach(({ hazards, areas }) => {
+    areas?.clearLayers();
+    for (const area of state.floodAreas) {
+      const feature = state.areaGeometry.get(area.area_id);
+      if (!feature || !areas) continue;
+      // Not interactive: a click on the map still picks the road under it.
+      L.geoJSON(feature, { interactive: false, style: { color: "#5b9bd5", weight: 1, opacity: .6, fillColor: "#8ec5ef", fillOpacity: .28 } }).addTo(areas);
+    }
     hazards.clearLayers();
     if (!state.hazards?.features?.length) return;
     L.geoJSON(state.hazards, {
@@ -437,7 +462,10 @@ function drawRoute(layer, geojson) {
       ? { color: "#2f6fb0", weight: 5, opacity: .9, dashArray: "6 7" }
       : { color: feature.properties.task_kind === "WATER_EXTRACTION" ? "#8a6a2f" : "#1f6f54", weight: 5, opacity: .85 },
     onEachFeature: (feature, l) => {
-      if (feature.properties.kind === "water") l.bindTooltip(`Water leg (${escapeHtml(feature.properties.mode || "")}): unverified estimate, ${duration(feature.properties.travel_time_s)}`);
+      if (feature.properties.kind === "water") {
+        const what = feature.properties.mode === "Approach" ? "Boat launched in place" : `Water leg (${escapeHtml(feature.properties.mode || "")})`;
+        l.bindTooltip(`${what}: unverified estimate, ${duration(feature.properties.travel_time_s)}`);
+      }
       else if (feature.properties.kind === "route") l.bindTooltip(`${escapeHtml(feature.properties.task_kind || "Road")} · ${duration(feature.properties.travel_time_s)} · verified live`);
     },
     pointToLayer: (feature, latlng) => L.circleMarker(latlng, {
@@ -986,11 +1014,13 @@ async function applyHazard(event) {
 function renderHazardList() {
   const target = document.getElementById("hazard-list");
   const features = state.hazards?.features || [];
-  setText("hazard-count", `${features.length} active`);
-  target.innerHTML = features.length ? features.map((f) => {
+  const areas = state.floodAreas || [];
+  setText("hazard-count", `${features.length} active${areas.length ? ` · ${areas.length} flood area${areas.length > 1 ? "s" : ""}` : ""}`);
+  const areaRows = areas.map((a) => `<div class="compact-row hazard-row"><div><b>Flood area · ${escapeHtml(a.label)}</b><small>Boats only: where a boat can go. Roads are closed only by road hazards. · ${escapeHtml(a.actor_id)} · until ${a.valid_until ? formatTime(a.valid_until) : "cleared"}</small><small>${number(a.polygons)} polygons · ${number(a.vertices)} vertices</small></div></div>`).join("");
+  target.innerHTML = areaRows + (features.length ? features.map((f) => {
     const p = f.properties;
     return `<div class="compact-row hazard-row"><div><b>${escapeHtml(p.status)} · ${escapeHtml(p.road_name || "road")}</b><small>${escapeHtml(p.reason)} · ${escapeHtml(p.actor_id)} · until ${p.valid_until ? formatTime(p.valid_until) : "cleared"}</small><small>${escapeHtml(p.segment_id)}</small></div><button class="button ghost compact" data-clear="${escapeHtml(p.segment_id)}" ${token() ? "" : "disabled"}>Clear</button></div>`;
-  }).join("") : empty("No active hazards", "The overlay is clear. Click a road on the map to close it.");
+  }).join("") : (areas.length ? "" : empty("No active hazards", "The overlay is clear. Click a road on the map to close it.")));
   target.querySelectorAll("[data-clear]").forEach((button) => button.addEventListener("click", () => clearHazard(button.dataset.clear)));
 }
 

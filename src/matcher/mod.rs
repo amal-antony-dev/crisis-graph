@@ -38,8 +38,10 @@ use crate::db::{
 use crate::graph::{GraphSnapshot, HAZARDS_CHANGED};
 use crate::models::{AssetType, DropoffShelter, QueuedTask, TaskKind, Vehicle};
 use crate::runtime::{Lease, Shutdown};
-use crate::solver::RoutingQuery;
+use crate::solver::water::WaterField;
+use crate::solver::{RouteResult, RoutingQuery};
 
+pub use mission::water_approach_s;
 pub use assign::{effective_tier, greedy, queue_score, solve_tiers, totals, Assignment, CostTable, Tier};
 pub use queue::AllocQueue;
 
@@ -185,7 +187,7 @@ impl Matcher {
         let fleet = self.repo.fleet_max_capacity(&dataset).await?;
         let mut tasks = self.window(&dataset, &fleet, &mut report).await?;
         let vehicles = self.repo.list_available_vehicles_in(&dataset).await?;
-        let mut costs = build_cost_table(&self.snapshot, &tasks, &vehicles, now).await?;
+        let mut costs = build_cost_table(&self.snapshot, &tasks, &vehicles, now, self.params.boat_speed_kmh).await?;
 
         // T8: road pickups that cannot be served as requested (too big for
         // one vehicle, or no available vehicle reaches them this cycle and
@@ -204,7 +206,7 @@ impl Matcher {
             self.sync_queue().await?;
             report.unservable = 0;
             tasks = self.window(&dataset, &fleet, &mut report).await?;
-            costs = build_cost_table(&self.snapshot, &tasks, &vehicles, now).await?;
+            costs = build_cost_table(&self.snapshot, &tasks, &vehicles, now, self.params.boat_speed_kmh).await?;
         }
         metrics::gauge!("crisisgraph_matcher_unservable_tasks").set(report.unservable as f64);
         report.tasks = tasks.len();
@@ -332,12 +334,57 @@ impl Matcher {
             self.repo.release_reservation(reservation_id, "vehicle has no position").await?;
             return Ok(false);
         };
-        let query = RoutingQuery::new(origin, task.junction_id.clone()).with_asset_type(asset.clone());
-        let routed = match self.snapshot.route(&query, Utc::now()) {
-            Ok(routed) => routed,
-            Err(error) => {
-                self.repo.release_reservation(reservation_id, &format!("no route on snapshot: {error}")).await?;
+        let boat = task.kind == TaskKind::WaterExtraction;
+        // A boat leg planned across flood areas that have changed since is
+        // planned again first (M11); a lost plan counts as a failed check.
+        if let Some(planned_on) = task.area_version.filter(|_| boat) {
+            if self.snapshot.water().area_version != planned_on {
+                self.repo.release_reservation(reservation_id, "flood areas changed: boat leg planned again").await?;
+                if !self.replan_area_task(task, Utc::now()).await? {
+                    report.verify_failures += 1;
+                    if self.repo.record_verify_failure(&task.task_id, self.params.matcher_max_verify_failures, &[]).await? {
+                        report.escalated += 1;
+                    }
+                }
                 return Ok(false);
+            }
+        }
+        // A boat at the water launches in place (M11): its approach is a
+        // water estimate, with no road to route or verify. Otherwise it is
+        // towed by road, routed and verified like any vehicle.
+        let water_approach = if boat && asset == AssetType::RescueBoat {
+            let snapshot = self.snapshot.clone();
+            let (start, staging, speed) = (origin.clone(), task.junction_id.clone(), self.params.boat_speed_kmh);
+            tokio::task::spawn_blocking(move || {
+                let water = snapshot.water();
+                let field = if water.map.has_water() { water.map.boat_field(&start, speed) } else { None };
+                water_approach_s(&water, field.as_ref(), &staging)
+            })
+            .await?
+        } else {
+            None
+        };
+        let routed = if let Some(approach_s) = water_approach {
+            crate::graph::SnapshotRoute {
+                route: RouteResult {
+                    path: vec![origin.clone(), task.junction_id.clone()],
+                    segment_path: Vec::new(),
+                    total_distance_km: approach_s * self.params.boat_speed_kmh / 3600.0,
+                    total_travel_time_s: approach_s,
+                    is_detour: false,
+                    detour_reason: Some("launched in place: water approach across a flood area (unverified estimate)".into()),
+                    traversed_edges: Vec::new(),
+                },
+                overlay_version: self.snapshot.overlay().version,
+            }
+        } else {
+            let query = RoutingQuery::new(origin, task.junction_id.clone()).with_asset_type(asset.clone());
+            match self.snapshot.route(&query, Utc::now()) {
+                Ok(routed) => routed,
+                Err(error) => {
+                    self.repo.release_reservation(reservation_id, &format!("no route on snapshot: {error}")).await?;
+                    return Ok(false);
+                }
             }
         };
 
@@ -375,11 +422,12 @@ impl Matcher {
 
         // A boat leg carries no one to a shelter: the road leg from the
         // staging point does. Its water part is an unverified estimate.
-        let boat = task.kind == TaskKind::WaterExtraction;
         let dropoff = if boat { None } else { self.choose_dropoff(task, &asset, shelters).await? };
         let extra = if boat {
             json!({ "kind": task.kind.as_str(), "staging_junction_id": task.junction_id,
-                    "water_eta_s": task.water_eta_s, "water_leg": "UNVERIFIED_ESTIMATE" })
+                    "water_eta_s": task.water_eta_s, "water_leg": "UNVERIFIED_ESTIMATE",
+                    "approach": if water_approach.is_some() { "WATER_UNVERIFIED" } else { "ROAD" },
+                    "area_version": task.area_version })
         } else {
             json!({ "kind": task.kind.as_str() })
         };
@@ -615,6 +663,7 @@ pub async fn build_cost_table(
     tasks: &[QueuedTask],
     vehicles: &[Vehicle],
     now: DateTime<Utc>,
+    boat_speed_kmh: f64,
 ) -> MatcherResult<CostTable> {
     let mut starts: Vec<(String, AssetType)> = Vec::new();
     let mut start_of = Vec::with_capacity(vehicles.len());
@@ -626,21 +675,37 @@ pub async fn build_cost_table(
         });
         start_of.push(index);
     }
+    // Boats at the water reach a boat leg's staging point across it (M11).
+    let water = snapshot.water();
+    let water_tasks = water.map.has_water() && tasks.iter().any(|t| t.kind == TaskKind::WaterExtraction);
     let snapshot = snapshot.clone();
-    let reach: Vec<HashMap<String, f64>> = tokio::task::spawn_blocking(move || {
-        starts
+    let map = water.clone();
+    let (reach, fields): (Vec<HashMap<String, f64>>, Vec<Option<WaterField>>) = tokio::task::spawn_blocking(move || {
+        let reach = starts
             .par_iter()
             .map(|(junction, asset)| {
                 let query = RoutingQuery::new(junction.clone(), String::new()).with_asset_type(asset.clone());
                 snapshot.costs_from(&query, now).map(|(costs, _)| costs).unwrap_or_default()
             })
-            .collect()
+            .collect();
+        let fields = starts
+            .iter()
+            .map(|(junction, asset)| {
+                (water_tasks && *asset == AssetType::RescueBoat).then(|| map.map.boat_field(junction, boat_speed_kmh)).flatten()
+            })
+            .collect();
+        (reach, fields)
     })
     .await?;
     Ok(CostTable::new(tasks.len(), vehicles.len(), |t, v| {
         let (task, vehicle) = (&tasks[t], &vehicles[v]);
         if vehicle.asset_type != task.required_asset || vehicle.capacity_persons < task.persons() {
             return None;
+        }
+        if task.kind == TaskKind::WaterExtraction {
+            if let Some(seconds) = water_approach_s(&water, fields[start_of[v]].as_ref(), &task.junction_id) {
+                return Some(seconds.ceil() as u32);
+            }
         }
         reach[start_of[v]].get(&task.junction_id).map(|seconds| seconds.ceil() as u32)
     }))

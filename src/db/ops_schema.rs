@@ -26,6 +26,8 @@ pub const OPS_CONSTRAINTS: &[&str] = &[
     "ops_lease_fence_name_unique",
     "ops_incident_id_unique",
     "ops_command_request_id_unique",
+    "ops_flood_area_id_unique",
+    "ops_flood_area_request_id_unique",
 ];
 
 const STATEMENTS: &[&str] = &[
@@ -75,6 +77,13 @@ const STATEMENTS: &[&str] = &[
      FOR (h:Hazard) REQUIRE h.active_key IS UNIQUE",
     "CREATE INDEX ops_hazard_segment IF NOT EXISTS \
      FOR (h:Hazard) ON (h.dataset, h.segment_id)",
+    // Flood areas (M11): idempotent commands, active areas per dataset
+    "CREATE CONSTRAINT ops_flood_area_id_unique IF NOT EXISTS \
+     FOR (a:FloodArea) REQUIRE a.area_id IS UNIQUE",
+    "CREATE CONSTRAINT ops_flood_area_request_id_unique IF NOT EXISTS \
+     FOR (a:FloodArea) REQUIRE a.request_id IS UNIQUE",
+    "CREATE INDEX ops_flood_area_active IF NOT EXISTS \
+     FOR (a:FloodArea) ON (a.dataset, a.active)",
     // Dispatcher commands (M7): a repeated request_id replays the outcome
     "CREATE CONSTRAINT ops_command_request_id_unique IF NOT EXISTS \
      FOR (c:Command) REQUIRE c.request_id IS UNIQUE",

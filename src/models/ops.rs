@@ -185,6 +185,12 @@ pub struct QueuedTask {
     pub boat_plan_declined: bool,
     /// W3C trace context of the report that created the task (M8).
     pub traceparent: Option<String>,
+    /// For a boat leg planned across flood areas (M11): the `area_version`
+    /// it was planned on. The plan is redone if the areas change first.
+    pub area_version: Option<u64>,
+    /// For a boat leg planned across flood areas: the road leg's vehicle type
+    /// (needed to choose a staging point when re-planning).
+    pub road_asset: Option<AssetType>,
 }
 
 /// An `ASSIGNED` task as the simulated driver sees it.
@@ -214,6 +220,27 @@ pub fn road_leg_asset(requested: &AssetType, persons: u32, medical: bool, ambula
         AssetType::Ambulance | AssetType::EvacTruck => requested.clone(),
         _ if medical || persons <= ambulance_capacity => AssetType::Ambulance,
         _ => AssetType::EvacTruck,
+    }
+}
+
+/// The road leg(s) of a boat-then-road mission: [`road_leg_asset`] first,
+/// then the group-plan rule of road pickups (T8) when that vehicle cannot
+/// carry the group or cannot reach the staging point: ambulances for a
+/// medical need, else trucks, else ambulances, as many as the group needs.
+/// `reachable` are the road types that can serve the staging point. Returns
+/// the vehicle type and the people per road leg (one entry: one leg).
+pub fn mission_road_legs(
+    requested: &AssetType,
+    persons: u32,
+    medical: bool,
+    reachable: &[AssetType],
+    capacity: &std::collections::HashMap<String, u32>,
+) -> (AssetType, Vec<u32>) {
+    let ambulance_seats = capacity.get(&AssetType::Ambulance.to_string()).copied().unwrap_or(4);
+    let first = road_leg_asset(requested, persons, medical, ambulance_seats);
+    match group_plan(&first, persons, medical, reachable, capacity) {
+        Some(plan) => (plan.asset, plan.shares),
+        None => (first, vec![persons.max(1)]),
     }
 }
 
@@ -518,6 +545,27 @@ mod tests {
         assert_eq!(road_leg_asset(&AssetType::RescueBoat, 3, false, 4), AssetType::Ambulance);
         assert_eq!(road_leg_asset(&AssetType::RescueBoat, 12, true, 4), AssetType::Ambulance, "medical need");
         assert_eq!(road_leg_asset(&AssetType::RescueBoat, 12, false, 4), AssetType::EvacTruck);
+    }
+
+    #[test]
+    fn mission_road_legs_follow_the_group_plan_rule() {
+        let fleet = std::collections::HashMap::from([("AMBULANCE".to_string(), 4), ("EVAC_TRUCK".to_string(), 20)]);
+        let both = [AssetType::Ambulance, AssetType::EvacTruck];
+        // Fits the requested ambulance: one leg, unchanged.
+        assert_eq!(mission_road_legs(&AssetType::Ambulance, 3, false, &both, &fleet), (AssetType::Ambulance, vec![3]));
+        // Too big for an ambulance, no medical need: one truck (dry run 2).
+        assert_eq!(mission_road_legs(&AssetType::Ambulance, 6, false, &both, &fleet), (AssetType::EvacTruck, vec![6]));
+        // Too big with a medical need: ambulances, split.
+        assert_eq!(mission_road_legs(&AssetType::Ambulance, 6, true, &both, &fleet), (AssetType::Ambulance, vec![4, 2]));
+        // Trucks cannot reach the staging point: ambulances, split.
+        assert_eq!(
+            mission_road_legs(&AssetType::Ambulance, 6, false, &[AssetType::Ambulance], &fleet),
+            (AssetType::Ambulance, vec![4, 2])
+        );
+        // Requested truck too small for 45: trucks, split.
+        assert_eq!(mission_road_legs(&AssetType::EvacTruck, 45, false, &both, &fleet), (AssetType::EvacTruck, vec![20, 20, 5]));
+        // Nothing can reach: the first choice stands, one leg (it escalates when queued).
+        assert_eq!(mission_road_legs(&AssetType::RescueBoat, 3, false, &[], &fleet), (AssetType::Ambulance, vec![3]));
     }
 
     fn fleet() -> std::collections::HashMap<String, u32> {

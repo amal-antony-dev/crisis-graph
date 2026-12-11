@@ -26,7 +26,24 @@ pub struct MissionConversion {
     pub water_eta_s: f64,
     pub topology: String,
     pub road_asset: AssetType,
+    /// People per road leg: one entry is one road leg for the whole group;
+    /// more are a group split over several vehicles (the T8 rule).
+    pub road_shares: Vec<u32>,
     pub overlay_version: u64,
+    /// Planned across flood areas (M11): the `area_version` used.
+    pub area_version: Option<u64>,
+}
+
+/// A boat leg planned across flood areas, planned again because the areas
+/// changed before a boat was committed (M11).
+#[derive(Debug, Clone)]
+pub struct MissionReplan {
+    pub task: QueuedTask,
+    pub staging_junction_id: String,
+    pub water_legs: Value,
+    pub water_eta_s: f64,
+    pub topology: String,
+    pub area_version: u64,
 }
 
 impl OpsRepository {
@@ -34,8 +51,8 @@ impl OpsRepository {
     /// version, so it happens once): the task is cancelled; a QUEUED
     /// `WATER_EXTRACTION` (boat, to the staging point) and a `PENDING_TRIGGER`
     /// `ROAD_EVACUATION` (road vehicle, from the staging point) replace it.
-    /// Returns `(water_task_id, road_task_id)`, or `None` if the task changed.
-    pub async fn convert_to_mission(&self, conversion: &MissionConversion) -> Result<Option<(String, String)>, OpsRepoError> {
+    /// Returns `(water_task_id, road_task_ids)`, or `None` if the task changed.
+    pub async fn convert_to_mission(&self, conversion: &MissionConversion) -> Result<Option<(String, Vec<String>)>, OpsRepoError> {
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -57,20 +74,24 @@ impl OpsRepository {
         }
     }
 
-    async fn convert_in(&self, txn: &mut neo4rs::Txn, c: &MissionConversion) -> Result<Option<(String, String)>, OpsRepoError> {
+    async fn convert_in(&self, txn: &mut neo4rs::Txn, c: &MissionConversion) -> Result<Option<(String, Vec<String>)>, OpsRepoError> {
         let water_id = new_id();
-        let road_id = new_id();
+        let shares: Vec<i64> = if c.road_shares.is_empty() { vec![c.task.persons() as i64] } else { c.road_shares.iter().map(|s| *s as i64).collect() };
+        let road_ids: Vec<String> = shares.iter().map(|_| new_id()).collect();
         let payload = json!({
             "incident_id": c.task.incident_id,
             "cancelled_task_id": c.task.task_id,
             "water_task_id": water_id,
-            "road_task_id": road_id,
+            "road_task_id": road_ids[0],
+            "road_task_ids": road_ids,
+            "road_shares": shares,
             "staging_junction_id": c.staging_junction_id,
             "topology": c.topology,
             "road_asset": c.road_asset.to_string(),
             "water_eta_s": c.water_eta_s,
             "water_leg": "UNVERIFIED_ESTIMATE",
             "overlay_version": c.overlay_version,
+            "area_version": c.area_version,
         })
         .to_string();
         let row = txn_first_row(
@@ -89,12 +110,17 @@ impl OpsRepository {
                      task_id: $water_id, incident_id: i.incident_id, kind: 'WATER_EXTRACTION', status: 'QUEUED', \
                      required_asset: 'RESCUE_BOAT', urgency: t.urgency, priority_rank: t.priority_rank, version: 0, \
                      target_junction_id: $staging, staging_junction_id: $staging, water_legs_json: $legs, \
-                     water_eta_s: $water_eta, created_at: datetime(), queued_at: t.queued_at, traceparent: t.traceparent }) \
+                     water_eta_s: $water_eta, topology: $topology, road_asset: $road_asset, area_version: $area_version, \
+                     created_at: datetime(), queued_at: t.queued_at, traceparent: t.traceparent }) \
+                 WITH t, i \
+                 UNWIND range(0, size($road_ids) - 1) AS k \
                  CREATE (i)-[:HAS_TASK {seq: 3}]->(:Task { \
-                     task_id: $road_id, incident_id: i.incident_id, kind: 'ROAD_EVACUATION', status: 'PENDING_TRIGGER', \
+                     task_id: $road_ids[k], incident_id: i.incident_id, kind: 'ROAD_EVACUATION', status: 'PENDING_TRIGGER', \
                      required_asset: $road_asset, urgency: t.urgency, priority_rank: t.priority_rank, version: 0, \
                      target_junction_id: $staging, staging_junction_id: $staging, depends_on: $water_id, \
+                     persons: CASE WHEN size($road_ids) > 1 THEN $shares[k] ELSE null END, \
                      created_at: datetime(), traceparent: t.traceparent }) \
+                 WITH t, i, count(*) AS road_legs \
                  SET i.mission = 'BOAT_THEN_ROAD', i.staging_junction_id = $staging, \
                      i.version = i.version + 1, i.updated_at = datetime() \
                  CREATE (t)-[:HAS_AUDIT_EVENT]->(:AuditEvent { \
@@ -116,11 +142,14 @@ impl OpsRepository {
             .param("task_id", c.task.task_id.clone())
             .param("version", c.task.version as i64)
             .param("water_id", water_id.clone())
-            .param("road_id", road_id.clone())
+            .param("road_ids", road_ids.clone())
+            .param("shares", shares)
             .param("staging", c.staging_junction_id.clone())
             .param("legs", c.water_legs.to_string())
             .param("water_eta", c.water_eta_s)
             .param("road_asset", c.road_asset.to_string())
+            .param("topology", c.topology.clone())
+            .param("area_version", c.area_version.map(|v| v as i64))
             .param("actor", SYSTEM_ACTOR)
             .param("payload", payload)
             .param("task_audit", new_id())
@@ -129,7 +158,66 @@ impl OpsRepository {
             .param("queued_id", new_id()),
         )
         .await?;
-        Ok(row.map(|_| (water_id, road_id)))
+        Ok(row.map(|_| (water_id, road_ids)))
+    }
+
+    /// Move a queued area-planned boat leg (and its waiting road leg) to a
+    /// new plan: staging point, water legs and the `area_version` (one
+    /// transaction, guarded by the task's version). Returns whether it was
+    /// changed. Raises `MISSION_REPLANNED` for the dispatcher.
+    pub async fn replan_area_mission(&self, r: &MissionReplan) -> Result<bool, OpsRepoError> {
+        let payload = json!({
+            "incident_id": r.task.incident_id,
+            "water_task_id": r.task.task_id,
+            "from_staging_junction_id": r.task.junction_id,
+            "staging_junction_id": r.staging_junction_id,
+            "topology": r.topology,
+            "water_eta_s": r.water_eta_s,
+            "water_leg": "UNVERIFIED_ESTIMATE",
+            "area_version": r.area_version,
+        })
+        .to_string();
+        let row = self
+            .write_first_row(
+                query(
+                    "MATCH (t:Task {task_id: $task_id}) \
+                     SET t._lock = true \
+                     REMOVE t._lock \
+                     WITH t \
+                     WHERE t.status = 'QUEUED' AND t.version = $version AND t.kind = 'WATER_EXTRACTION' \
+                     MATCH (i:OpsIncident {incident_id: t.incident_id}) \
+                     OPTIONAL MATCH (i)-[:HAS_TASK]->(road:Task {depends_on: t.task_id, status: 'PENDING_TRIGGER'}) \
+                     WITH t, i, collect(road) AS roads \
+                     SET t.target_junction_id = $staging, t.staging_junction_id = $staging, t.water_legs_json = $legs, \
+                         t.water_eta_s = $water_eta, t.topology = $topology, t.area_version = $area_version, \
+                         t.version = t.version + 1, t.updated_at = datetime(), \
+                         i.staging_junction_id = $staging, i.version = i.version + 1, i.updated_at = datetime() \
+                     FOREACH (x IN roads | \
+                         SET x.target_junction_id = $staging, x.staging_junction_id = $staging, \
+                             x.version = x.version + 1, x.updated_at = datetime()) \
+                     CREATE (i)-[:HAS_AUDIT_EVENT]->(:AuditEvent { \
+                         event_id: $audit_id, aggregate_type: 'Incident', aggregate_id: i.incident_id, \
+                         action: 'MISSION_REPLANNED', actor_id: $actor, new_version: i.version, \
+                         reason: 'flood areas changed: boat to staging ' + $staging, \
+                         occurred_at: datetime(), details_json: $payload }) \
+                     CREATE (:OutboxEvent { event_id: $alert_id, aggregate_id: i.incident_id, type: 'MISSION_REPLANNED', \
+                         payload_json: $payload, created_at: datetime(), published: false, attempts: 0 }) \
+                     RETURN t.task_id AS task_id",
+                )
+                .param("task_id", r.task.task_id.clone())
+                .param("version", r.task.version as i64)
+                .param("staging", r.staging_junction_id.clone())
+                .param("legs", r.water_legs.to_string())
+                .param("water_eta", r.water_eta_s)
+                .param("topology", r.topology.clone())
+                .param("area_version", r.area_version as i64)
+                .param("actor", SYSTEM_ACTOR)
+                .param("payload", payload)
+                .param("audit_id", new_id())
+                .param("alert_id", new_id()),
+            )
+            .await?;
+        Ok(row.is_some())
     }
 
     /// Junctions from which the dataset's boats start (any status): their

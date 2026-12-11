@@ -121,6 +121,59 @@ pub enum HazardOutcome {
     NothingToClear,
 }
 
+/// Apply a flood area (T7a, M11): a polygon of the water surface. It only
+/// says where a boat can go; it never opens or closes a road.
+#[derive(Debug, Clone)]
+pub struct FloodAreaCommand {
+    /// Idempotency key, as for [`HazardCommand`].
+    pub request_id: String,
+    pub dataset: String,
+    /// GeoJSON `Polygon` or `MultiPolygon` (WGS84).
+    pub geometry: serde_json::Value,
+    /// Short name for people, e.g. "wave 2, 7 m HAND".
+    pub label: String,
+    /// `None`: in force until cleared.
+    pub valid_until: Option<DateTime<Utc>>,
+    pub reason: String,
+    pub source: HazardSource,
+    /// An active area of the same dataset that this one replaces.
+    pub supersedes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FloodAreaRecord {
+    pub area_id: String,
+    pub request_id: String,
+    pub dataset: String,
+    pub label: String,
+    pub valid_from: DateTime<Utc>,
+    pub valid_until: Option<DateTime<Utc>>,
+    pub actor_id: String,
+    pub reason: String,
+    pub source: HazardSource,
+    /// Overlay version this record was created at.
+    pub overlay_version: u64,
+    pub polygons: u64,
+    pub vertices: u64,
+    /// `[min_lon, min_lat, max_lon, max_lat]`
+    pub bounds: Vec<f64>,
+    pub supersedes: Option<String>,
+}
+
+impl FloodAreaRecord {
+    pub fn in_force_at(&self, now: DateTime<Utc>) -> bool {
+        in_force(self.valid_from, self.valid_until, now)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FloodAreaOutcome {
+    Applied { area: FloodAreaRecord, overlay_version: u64, area_version: u64, superseded: Option<String> },
+    Replayed { area: FloodAreaRecord },
+    Cleared { area_id: String, overlay_version: u64, area_version: u64 },
+    NothingToClear,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

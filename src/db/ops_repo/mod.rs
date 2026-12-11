@@ -6,6 +6,7 @@ mod allocation;
 mod beds;
 mod commands;
 mod console;
+mod flood_areas;
 mod groups;
 mod hazards;
 mod incidents;
@@ -25,10 +26,11 @@ pub use commands::{
     validate_review, CommandOutcome, CompleteTaskCommand, MergeCommand, ReviewCommand, ReviewVerdict, SplitCommand,
     VehicleStatusCommand, MAX_HEADCOUNT, CancelMissionCommand, TriggerCommand,
 };
+pub use flood_areas::{FloodAreaRead, MAX_AREA_BYTES};
 pub use groups::CoverageGap;
 pub use hazards::OverlayRead;
 pub use maintenance::LegacyCounts;
-pub use missions::{MissionConversion, ESCALATION_NO_SURFACE_ROUTE};
+pub use missions::{MissionConversion, MissionReplan, ESCALATION_NO_SURFACE_ROUTE};
 pub use reservations::HoldOutcome;
 pub use vehicles::{FleetCapacities, BASELINE_FLEET};
 

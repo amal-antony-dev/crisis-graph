@@ -14,6 +14,15 @@
 //! Reports carry the scenario's ground truth for the simulated extraction
 //! engine unless `--no-tag` is given (a real-model run).
 //!
+//! A planned scenario (the synthetic 2018 flood) is run from files instead of
+//! the generator: `--reports-file sos-plan.jsonl --hazards-file hazard-plan.jsonl`
+//! (written by `crisisgraph-events scenario plan`). Each hazard wave is applied
+//! at its time, one T7 command per segment, and stays in force for
+//! `--hazard-hours` (default 12). With `--areas-file areas.jsonl` (written by
+//! `crisisgraph-events flood areas`), each wave's flood area is applied (T7a,
+//! superseding the previous wave's) just before its segment hazards, so boats
+//! can plan across the water (M11).
+//!
 //! `cleanup` removes everything the run created and returns vehicles, beds
 //! and hazards to their state before the run.
 
@@ -32,8 +41,12 @@ use tokio::sync::{Mutex, Semaphore};
 
 use crisis_graph::config::Config;
 use crisis_graph::db::{Neo4jClient, OpsRepository, RedisClient};
-use crisis_graph::models::{ActorContext, ActorRole, HazardCommand, HazardOutcome, HazardSource, HazardStatus};
-use crisis_graph::sim::surge::{cleanup_run, plan, quantile, Place, Scenario, Step};
+use crisis_graph::models::{
+    ActorContext, ActorRole, FloodAreaCommand, FloodAreaOutcome, HazardCommand, HazardOutcome, HazardSource, HazardStatus,
+};
+use crisis_graph::sim::surge::{
+    cleanup_run, from_plan, plan, quantile, AreaPlanRow, HazardPlanRow, Place, PlanRow, Scenario, Step,
+};
 use crisis_graph::triage::TRIAGE_GROUP;
 
 type AnyResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -46,6 +59,10 @@ struct RunArgs {
     drain_timeout: u64,
     out_dir: PathBuf,
     metrics: Vec<String>,
+    reports_file: Option<PathBuf>,
+    hazards_file: Option<PathBuf>,
+    areas_file: Option<PathBuf>,
+    hazard_hours: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -58,7 +75,7 @@ struct Sample {
 }
 
 fn usage() -> &'static str {
-    "Usage:\n  surge run --run-id <id> [--seed N] [--steps rate:secs,...] [--neighbours F] [--repeats F]\n            [--hazards-at s,...] [--extraction label] [--no-tag] [--notes text] [--api URL]\n            [--drain-timeout secs] [--out dir] [--metrics host:port,...]\n  surge cleanup --run-id <id>\n  surge page [--out dir] [--page docs/load-test-results.md]"
+    "Usage:\n  surge run --run-id <id> [--seed N] [--steps rate:secs,...] [--neighbours F] [--repeats F]\n            [--hazards-at s,...] [--extraction label] [--no-tag] [--notes text] [--api URL]\n            [--drain-timeout secs] [--out dir] [--metrics host:port,...]\n            [--reports-file sos-plan.jsonl] [--hazards-file hazard-plan.jsonl] [--areas-file areas.jsonl] [--hazard-hours H]\n  surge cleanup --run-id <id>\n  surge page [--out dir] [--page docs/load-test-results.md]"
 }
 
 #[tokio::main]
@@ -142,7 +159,20 @@ fn run_args(flags: &HashMap<String, String>) -> AnyResult<RunArgs> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect(),
+        reports_file: flags.get("reports-file").map(PathBuf::from),
+        hazards_file: flags.get("hazards-file").map(PathBuf::from),
+        areas_file: flags.get("areas-file").map(PathBuf::from),
+        hazard_hours: get("hazard-hours", "12").parse()?,
     })
+}
+
+fn read_jsonl<T: serde::de::DeserializeOwned>(path: &PathBuf) -> AnyResult<Vec<T>> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .enumerate()
+        .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("{} line {}: {e}", path.display(), i + 1).into()))
+        .collect()
 }
 
 /// Junctions with a road in and a road out, as report places.
@@ -166,8 +196,55 @@ async fn run(config: &Config, args: RunArgs) -> AnyResult<()> {
     let neo4j = Neo4jClient::connect(config).await?;
     let redis = RedisClient::connect(config).await?;
     let repo = OpsRepository::new(neo4j.clone());
-    let scenario = args.scenario.clone();
-    let planned = plan(&scenario, &places(&neo4j, &dataset).await?);
+    let mut scenario = args.scenario.clone();
+    let hazard_plan: Vec<HazardPlanRow> = match &args.hazards_file {
+        Some(path) => read_jsonl(path)?,
+        None => Vec::new(),
+    };
+    let planned = match &args.reports_file {
+        Some(path) => {
+            let rows: Vec<PlanRow> = read_jsonl(path)?;
+            // Steps for the results: one per wave, at the wave's average rate.
+            let mut waves: Vec<(u32, u64, u64, usize)> = Vec::new(); // wave, first ms, last ms, count
+            for row in &rows {
+                match waves.iter_mut().find(|w| w.0 == row.wave) {
+                    Some(w) => {
+                        w.1 = w.1.min(row.at_ms);
+                        w.2 = w.2.max(row.at_ms);
+                        w.3 += 1;
+                    }
+                    None => waves.push((row.wave, row.at_ms, row.at_ms, 1)),
+                }
+            }
+            waves.sort();
+            scenario.steps = waves
+                .iter()
+                .map(|w| {
+                    let seconds = ((w.2 - w.1) / 1000).max(1);
+                    Step { rate: w.3 as f64 / seconds as f64, seconds }
+                })
+                .collect();
+            let mut at: Vec<u64> = hazard_plan.iter().map(|h| h.at_s).collect();
+            at.sort_unstable();
+            at.dedup();
+            scenario.hazards_at = at;
+            from_plan(&scenario.run_id, &rows)
+        }
+        None => plan(&scenario, &places(&neo4j, &dataset).await?),
+    };
+    let area_plan: Vec<AreaPlanRow> = match &args.areas_file {
+        Some(path) => read_jsonl(path)?,
+        None => Vec::new(),
+    };
+    if !area_plan.is_empty() && hazard_plan.is_empty() {
+        return Err("--areas-file needs --hazards-file: areas are applied with their wave".into());
+    }
+    if !area_plan.is_empty() {
+        println!("Flood areas: {} wave(s), applied before each wave's segment hazards", area_plan.len());
+    }
+    if !hazard_plan.is_empty() {
+        println!("Hazard plan: {} segments in {} wave(s), in force for {} h", hazard_plan.len(), scenario.hazards_at.len(), args.hazard_hours);
+    }
     println!(
         "Run {}: {} reports over {} s (seed {}, extraction: {}{})",
         scenario.run_id,
@@ -199,8 +276,80 @@ async fn run(config: &Config, args: RunArgs) -> AnyResult<()> {
         })
     };
 
-    // Hazards at the planned times, near a place already reported.
-    let hazards = {
+    // Planned hazards (a scenario file): each wave at its time, one T7 each.
+    let hazards = if !hazard_plan.is_empty() {
+        let (repo, scenario, hazard_plan, hours) = (repo.clone(), scenario.clone(), hazard_plan.clone(), args.hazard_hours);
+        let dataset = dataset.clone();
+        let area_plan = area_plan.clone();
+        tokio::spawn(async move {
+            let actor = ActorContext::new("surge-tool", [ActorRole::HazardVerifier]);
+            let mut applied = Vec::new();
+            let mut failed = 0usize;
+            let mut current_area: Option<String> = None;
+            for at in scenario.hazards_at.clone() {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(started + Duration::from_secs(at))).await;
+                let wave: Vec<&HazardPlanRow> = hazard_plan.iter().filter(|h| h.at_s == at).collect();
+                let t0 = Instant::now();
+                // The wave's water surface first (T7a), replacing the last one.
+                if let Some(area) = wave.first().and_then(|h| area_plan.iter().find(|a| a.wave == h.wave)) {
+                    let command = FloodAreaCommand {
+                        request_id: format!("SURGE-{}-AREA-{}-{}", scenario.run_id, area.wave, started_at.timestamp_millis()),
+                        dataset: dataset.clone(),
+                        geometry: area.geometry.clone(),
+                        label: area.label.clone(),
+                        valid_until: Some(Utc::now() + chrono::Duration::hours(hours)),
+                        reason: format!("synthetic 2018 flood, {}: modelled from HAND on FABDEM, run {}", area.label, scenario.run_id),
+                        source: HazardSource::Operator,
+                        supersedes: current_area.clone(),
+                    };
+                    match repo.apply_flood_area(&actor, &command).await {
+                        Ok(FloodAreaOutcome::Applied { area: record, area_version, .. }) => {
+                            println!("  wave {} flood area applied ({} vertices, area version {area_version}) in {:.1} s",
+                                     area.wave, record.vertices, t0.elapsed().as_secs_f64());
+                            current_area = Some(record.area_id);
+                        }
+                        Ok(other) => eprintln!("  wave {} flood area not applied: {other:?}", area.wave),
+                        Err(error) => eprintln!("  wave {} flood area failed: {error}", area.wave),
+                    }
+                }
+                for (i, h) in wave.iter().enumerate() {
+                    let command = HazardCommand {
+                        request_id: format!("SURGE-{}-HZ-{}-{}-{}", scenario.run_id, h.wave, i, started_at.timestamp_millis()),
+                        dataset: dataset.clone(),
+                        segment_id: h.segment_id.clone(),
+                        status: HazardStatus::Flooded,
+                        valid_until: Some(Utc::now() + chrono::Duration::hours(hours)),
+                        reason: format!(
+                            "synthetic 2018 flood, wave {} ({:.1} m deep): modelled from HAND 8 m on FABDEM, run {}",
+                            h.wave, h.depth_at_wave_m, scenario.run_id
+                        ),
+                        source: HazardSource::Operator,
+                    };
+                    match repo.apply_hazard(&actor, &command).await {
+                        Ok(HazardOutcome::Applied { .. }) => applied.push(h.segment_id.clone()),
+                        Ok(other) => {
+                            failed += 1;
+                            if failed <= 5 {
+                                eprintln!("  hazard {} not applied: {other:?}", h.segment_id);
+                            }
+                        }
+                        Err(error) => {
+                            failed += 1;
+                            if failed <= 5 {
+                                eprintln!("  hazard {} failed: {error}", h.segment_id);
+                            }
+                        }
+                    }
+                    if (i + 1) % 2000 == 0 {
+                        println!("  wave at t={at}s: {} of {} hazards in {:.0} s", i + 1, wave.len(), t0.elapsed().as_secs_f64());
+                    }
+                }
+                println!("  wave at t={at}s: {} hazards applied in {:.1} s ({failed} failed so far)", wave.len(), t0.elapsed().as_secs_f64());
+            }
+            applied
+        })
+    } else {
+        // Hazards at the planned times, near a place already reported.
         let (repo, neo4j, scenario, planned) = (repo.clone(), neo4j.clone(), scenario.clone(), planned.clone());
         let dataset = dataset.clone();
         tokio::spawn(async move {
@@ -534,7 +683,8 @@ async fn results(
         "overbooking_attempts_blocked": diff("crisisgraph_reservation_conflicts_total"),
         "rate_limited_retries": diff("crisisgraph_triage_rate_limited_total"),
         "dead_letters": dead,
-        "hazards_flooded": flooded,
+        // A planned flood closes thousands of segments: keep the count, not the list.
+        "hazards_flooded": if flooded.len() > 50 { json!({ "count": flooded.len() }) } else { json!(flooded) },
     }))
 }
 
@@ -604,8 +754,15 @@ async fn cleanup(config: &Config, run_id: &str) -> AnyResult<()> {
     let repo = OpsRepository::new(neo4j.clone());
     let done = cleanup_run(&neo4j, &repo, &config.params.graph_dataset, run_id).await?;
     println!("Run {run_id}: removed {} reports, {} incidents, {} tasks", done.reports, done.incidents, done.tasks);
-    for segment in &done.hazards_cleared {
-        println!("  cleared hazard on {segment}");
+    if done.hazards_cleared.len() > 50 {
+        println!("  cleared {} hazards", done.hazards_cleared.len());
+    } else {
+        for segment in &done.hazards_cleared {
+            println!("  cleared hazard on {segment}");
+        }
+    }
+    for area in &done.areas_cleared {
+        println!("  cleared flood area {area}");
     }
     println!("  removed {} vehicle audit events of deleted tasks", done.vehicle_history_purged);
     println!("Cleanup done.");

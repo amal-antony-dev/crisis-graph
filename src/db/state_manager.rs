@@ -151,6 +151,25 @@ impl StateManager {
         Ok(edges)
     }
 
+    /// `(junction_id, lon, lat)` of every junction of the dataset that has a
+    /// position (M11: the water map's grid).
+    pub async fn get_junction_positions(
+        &self,
+        dataset: &str,
+    ) -> Result<Vec<(String, f64, f64)>, Box<dyn std::error::Error + Send + Sync>> {
+        let q = query(
+            "MATCH (j:Junction {dataset: $dataset}) WHERE j.lon IS NOT NULL AND j.lat IS NOT NULL \
+             RETURN j.id AS id, toFloat(j.lon) AS lon, toFloat(j.lat) AS lat",
+        )
+        .param("dataset", dataset);
+        let mut result = self.neo4j.graph.execute(q).await?;
+        let mut points = Vec::new();
+        while let Some(row) = result.next().await? {
+            points.push((row.get::<String>("id")?, row.get::<f64>("lon")?, row.get::<f64>("lat")?));
+        }
+        Ok(points)
+    }
+
     /// Retrieve the complete directed topology along with the set of currently active hazard segment IDs.
     pub async fn get_directed_topology_with_hazards(
         &self,

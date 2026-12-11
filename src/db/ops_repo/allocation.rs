@@ -28,7 +28,7 @@ const QUEUED_TASK_FIELDS: &str = "t.task_id AS task_id, t.incident_id AS inciden
      coalesce(t.target_junction_id, j.id) AS junction_id, j.id AS incident_junction_id, t.kind AS kind, \
      coalesce(t.water_eta_s, 0.0) AS water_eta_s, coalesce(i.boat_plan_declined, false) AS declined, \
      coalesce(t.verify_failures, 0) AS verify_failures, coalesce(t.escalations, []) AS escalations, \
-     t.traceparent AS traceparent";
+     t.traceparent AS traceparent, t.area_version AS area_version, t.road_asset AS road_asset";
 
 /// Everything the T2 commit records.
 #[derive(Debug, Clone)]
@@ -414,5 +414,7 @@ fn queued_task_from_row(row: &Row) -> Result<QueuedTask, OpsRepoError> {
         water_eta_s: row.get("water_eta_s")?,
         boat_plan_declined: row.get("declined")?,
         traceparent: row.get("traceparent")?,
+        area_version: row.get::<Option<i64>>("area_version")?.map(|v| v.max(0) as u64),
+        road_asset: row.get::<Option<String>>("road_asset")?.map(|a| parse_asset(&a)).transpose()?,
     })
 }
