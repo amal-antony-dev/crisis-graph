@@ -300,22 +300,290 @@ Result: **no single threshold satisfies all targets on GLO-30.**
 - SH 16 in Aluva shows as dry until 15 m.
 - Both failures are what a surface model predicts: at 30 m, roofs, tree canopy and the
   station structure raise the "ground" exactly where these statements apply.
-- The next step is a bare-earth DEM. FABDEM is this same Copernicus data with trees and
-  buildings removed. It is distributed as a 1.3 GB block of 10° × 10° tiles and licensed
-  CC BY-NC-SA 4.0 (non-commercial). This is an owner decision.
+- The next step was a bare-earth DEM. The owner chose FABDEM (ED-11); see below.
 
 Point labels were also weaker than expected. "People came from Desom to the camp" does not
 mean Desom's centre point flooded. The Muttom point is an elevated metro station, not the
 flooded yard beside it. The calibration therefore relies on NIUA's statements about Aluva,
 which are about the area itself.
 
+**Bare-earth DEM: FABDEM (2026-12-10, ED-11):**
+
+| Item | Value |
+|---|---|
+| DEM | FABDEM V1-2 (Hawker et al. 2022): Copernicus GLO-30 with forests and buildings removed. Licence CC BY-NC-SA 4.0; derived data must carry the same licence |
+| Source | University of Bristol data repository, dataset `s5hqmjcdj8yo2ibzi9b4ew3sn` |
+| Zips (deleted after extraction) | `N10E070-N20E080_FABDEM_V1-2.zip`, 1,331,304,762 bytes, MD5 `c336828a4d6bead5b6a5393e5fd7d9cb`; `N00E070-N10E080_FABDEM_V1-2.zip`, 90,504,296 bytes, MD5 `c3a4a87cca81d05877b539156ce5c558`. Both passed `unzip -t` |
+| Tiles kept | `N10E076_FABDEM_V1-2.tif` (MD5 `c09696a9d08df57e341eb68f70f160da`) and `N09E076_FABDEM_V1-2.tif` (MD5 `3c0adb5938b19983d41ea08df7a9649f`), in `data/raw/dem/fabdem/` (42 MB) |
+| Why two zips | The pilot is all in N10, but the HAND window reaches 9.89 N |
+| Processing | As for GLO-30, on the **same grid**: `gdalwarp -t_srs EPSG:32643 -te 624271.786 1093234.349 673021.786 1142104.349 -tr 30 30 -r bilinear -dstnodata -9999`, so the two DEMs compare cell for cell |
+
+**HAND v3: priority flood (ED-12):**
+
+1. On FABDEM, pysheds conditioning left 979 pits and 2,156 flat cells. Every cell upstream
+   of a pit had no HAND: 88% of cells within 1 km of CIAL. A trace from CIAL stopped at a
+   pit after 58 cells, near Chengal Thodu. Repeating fill and resolve did not converge.
+2. Replacement, now `crisisgraph_events.flood` (`flood hand`):
+   - seeds: every river cell and every window-edge cell;
+   - Priority-Flood + epsilon conditioning: depressions and flats are raised just enough
+     that every non-seed cell has a strictly lower neighbour;
+   - steepest descent (D8) on the conditioned surface. Each cell inherits the seed it
+     ends at, resolved in ascending height order;
+   - HAND = the original height minus the drain cell's height, clipped at 0. It is NaN
+     when the drain is the window edge.
+3. A first version inherited the drain along the least-cost path. A synthetic test caught
+   a downstream bias (5.5 m instead of 5 m in a test valley), fixed by the D8 step
+   (ED-12 amendment).
+4. Results: every valid cell is reached; 2,156,631 cells drain to a river and 490,494 to
+   the edge (the sea and far corners). Median HAND is 7.2 m; 0% of the pilot has no value.
+   The run takes 17 s for 2.6 million cells. No stream burn is needed.
+
+**Calibration, v3 (same targets as above):**
+
+| Threshold | FABDEM: buildings / station dry / CIAL wet / SH 16 | FABDEM passes | GLO-30 passes |
+|---|---|---|---|
+| 6 m | 44% / yes / yes / 0% | 5/7 | 5/7 |
+| **7 m** | 59% / yes / yes / 0% | **6/7** | 5/7 |
+| **8 m** | 67% / yes / yes / 0% | **6/7** | 5/7 |
+| **9 m** | 70% / yes / yes / 0% | **6/7** | 5/7 |
+| 10 m | 73% / no / yes / 0% | 5/7 | 6/7 |
+| 12 m | 77% / no / yes / 18% | 6/7 | 7/7 |
+
+- NH 544 in Aluva has flooded segments at every threshold (all of them from 7 m). UC College
+  stays dry at every threshold, and Manappuram floods from
+  4 m.
+- On FABDEM, 7 to 9 m satisfies every target except SH 16. The binding interval is
+  [7, 9.7): the building share needs at least 7 m, and HAND at the station is 9.7 m.
+- **Chosen threshold: 8 m**, the middle of that interval, chosen before looking at
+  plausibility.
+- **SH 16 fails, and the failure is recorded, not tuned away.** The 1.6 km of SH 16
+  inside the municipality runs along the town's ridge (HAND 11.7 m or more). At 8 m the
+  model floods 0.1 km of SH 16 in Choornikkara, just outside the municipality, and 0.3 km
+  in Vazhakkulam. NIUA does not say where SH 16 flooded. Water on a ridge road would be
+  pluvial or drain backflow, which HAND does not model.
+- GLO-30 passes 7/7 only at exactly 12 m, by a single SH 16 segment, with 0.3 m of margin
+  at the station: fragile (ED-12).
+
+**Extent at 8 m (FABDEM, v3):**
+
+- 215 of 312 km² of the pilot is below the threshold (69%);
+- 30,789 of 48,626 directed segments (63%; 3,428 km) touch water somewhere along them.
+  This is "touches water", not depth: a depth per segment comes later from threshold
+  minus HAND.
+
+**Plausibility, not calibration.** These are leads, not yet grounded, and their areas
+differ from ours:
+
+- IISc's HEC-RAS model inundates 520 of 791 km² downstream of Neeleswaram (66%; C2018-0001,
+  0003);
+- the Neeleswaram gauge peaked at 12.1 to 12.4 m (C2018-0033, 0044), against 5.91 m on
+  14 Aug (C2018-0081) and a warning level of 9 m (C2018-0083). That is a rise of several
+  metres, the same order as the 8 m threshold.
+
+Grounding them would make the 66% a calibration target.
+
+**Tie between threshold ranges (stated 2026-12-10).** The packaged calibration prints every
+threshold with the top score: **7 to 9 m and 12 to 20 m both pass 6 of 7.** 7 to 9 m fails
+SH 16; 12 to 20 m fails the station. Rule: on a tie, prefer the range whose failed
+statement locates its subject least precisely. NIUA names the station exactly, but does
+not say where SH 16 flooded. So the choice is 7 to 9 m, and 8 m within it.
+
+**Commands (packaged, 2026-12-10):**
+
+```bash
+E=events/.venv/bin/crisisgraph-events; F=data/processed/aluva-periyar-pilot/flood; R=docs/internal/aluva-floods
+$E flood hand --dem $F/fabdem-utm43n-30m.tif --osm-dir data/raw/osm/places-2026-12-08 --out $F/hand-fabdem.tif
+$E flood calibrate --hand $F/hand-fabdem.tif --targets $R/flood-targets.json --places $R/places.jsonl \
+   --areas $R/local-bodies.geojson --bindings $R/bindings --segments data/processed/aluva-periyar-pilot/road_segments.geojson \
+   --buildings data/raw/osm/places-2026-12-08/buildings-aluva-utm.geojson
+$E flood segments --hand $F/hand-fabdem.tif --segments data/processed/aluva-periyar-pilot/road_segments.geojson \
+   --threshold 8 --bindings $R/bindings --out $F/segment-flood-8m.jsonl
+$E flood reach --segment-flood $F/segment-flood-8m.jsonl --segments data/processed/aluva-periyar-pilot/road_segments.geojson \
+   --junctions data/processed/aluva-periyar-pilot/junctions.geojson --hand $F/hand-fabdem.tif --threshold 8 \
+   --close-depth 0.3 --hubs $R/hubs.json
+```
+
+- The targets file (`flood-targets.json`) lists 7 targets, each citing a claim.
+- The UC College target is "the camp site stayed usable" (C2018-0064). Lead C2018-0091
+  reports "minor flooding at UC College" on 19 Aug, recorded beside it.
+- `hubs.json` mirrors the Rust fleet and shelters.
+
+**Flood per segment at 8 m:** 30,841 of 48,626 directed segments have water over them;
+30,045 by more than 0.3 m, 27,812 by more than 1 m, 19,549 by more than 3 m.
+
+**Reachability gate (plan step A3), 2026-12-10.** Of 21,256 junctions, 12,839 are under
+water. The access rules are the solver's.
+
+| Closed when deeper than | Town Hall (6 amb, 4 trucks) | UC College (3, 8) | Manappuram (2, 2, 10 boats) | Taluk Hospital (8 amb) | Wet junctions only a boat can serve |
+|---|---|---|---|---|---|
+| 0.3 m | hub under water: 1 | 133 | hub under water: 1 | 369 | 12,824 of 12,839 |
+| 1 m | 1 | 137 | 1 | 2,759 | 12,666 |
+| 3 m | 3,606 | 526 | 1 | 3,606 | 11,797 |
+
+The numbers are junctions reachable by ambulance from each hub. In short, at the 8 m peak
+the road fleet is almost paralysed:
+
+- two of the four hubs are under water (Town Hall about 1.4 m, Manappuram about 4.6 m);
+- UC College is a dry island;
+- nearly every flooded junction is reachable only by boat, with 10 boats in the fleet.
+
+This matches the record's picture of 2018 (boat rescue, camps as islands), but it is an
+owner decision for the run (see the scenario plan).
+
 Prototype scripts: `docs/internal/aluva-floods/flood-prototypes/`. They move into the package
 once the DEM is chosen.
+
+## Stage 5: the synthetic 2018 run (in progress, 2026-12-10)
+
+**Scenario plan** (`crisisgraph-events scenario plan`, module `scenario.py`, seed 2018). The
+flood rises in three waves, as water levels on the HAND scale (an assumption):
+
+- wave 1: 5 m, at t = 0;
+- wave 2: 7 m, at 10 min;
+- wave 3: 8 m (the calibrated peak), at 20 min.
+
+A segment closes in the first wave where it is more than 0.3 m deep.
+
+- Hazards (one per directed segment: a two-way street between two junctions counts twice):
+  18,240 in wave 1, 8,654 in wave 2, 3,151 in wave 3. In road terms, wave 1 floods 9,264
+  physical stretches on 5,541 OSM ways, about 1,100 km or 40% of the pilot's network
+  (mostly residential lanes: 10,719 of the 18,240). At the peak, about 1,700 km is under
+  water.
+- 400 SOS: 160, 140 and 100 per wave, from junctions under water at that wave, starting
+  90 s after the wave so its hazards are in first.
+- Situation from depth when they call (an assumption):
+  - ≥ 2 m: critical 40% or urgent 60%;
+  - 0.5 to 2 m: urgent 80% or critical 20%;
+  - < 0.5 m: stable 85% or urgent 15%;
+  - then 10% of all calls are vague.
+
+  Result: 220 urgent, 88 critical, 56 stable, 36 vague.
+- 10% repeat callers and 10% neighbours. 347 of 400 name the nearest gazetteer place
+  within 1.5 km.
+
+**Surge tool:** `surge run --reports-file --hazards-file --hazard-hours`. The Rust side
+renders the words (the same templates as the load tests, plus "near <place>" in each
+language) and the simulated engine's ground truth. 3 new unit tests; clippy clean.
+
+**Dry run** (`aluva2018-dry`: the first 50 wave-1 SOS and all 18,240 wave-1 segment hazards, about 1,100 km of road; then
+cleaned up):
+
+- **Hazard volume is fine.** 18,240 T7 commands, one at a time, took 67 s (about 280 per
+  second), with none failed. No batch command is needed (plan B2, option a).
+- **The pipeline ran end to end:** 50 reports, 43 incidents, 8 possible duplicates.
+- **No vehicle was assigned and no boat mission was created.** All 43 tasks escalated
+  `NO_SURFACE_ROUTE`.
+
+**Why (diagnosed by replicating the planner, `RoutingGraph::multimodal`, in Python):**
+
+1. The road fleet cannot reach the victims (the A3 gate), so every task goes to the boat
+   check.
+2. The boat planner was designed for **one flood corridor**: road (boat on a trailer) to a
+   dry staging point, one water crossing, and optionally a dry pocket on foot. A plan
+   with more than one water crossing is `FragmentedCut` and is rejected.
+3. Its search penalises each flooded *segment*, so in a regional flood it weaves along dry
+   roads to touch as few water segments as possible. From a dry hub the median plan
+   crosses water 3 to 4 times (up to 9), with dry gaps of 1.3 to 1.7 km between crossings
+   (up to 16 km). That is not carrying a boat over a short dry stretch.
+4. The boats are based at the Manappuram depot, which is under about 4.6 m of water at the
+   peak, so every plan starts with a crossing. With the boats moved to a dry hub, the
+   current planner serves 4 or 5 of 40 victims.
+5. Even a three-phase planner (road, then water only, then at most 500 m on foot, with
+   boats ignoring one-way rules) serves only 7 to 21 of 40. In the road graph, water
+   exists only where a road is flooded. Patches that are one sheet of water across the
+   fields (where 2018's boats actually went) look disconnected.
+
+**Finding:** CrisisGraph's boat-then-road missions model a cut corridor, not a regional
+inundation. Reaching victims in a 2018-scale flood needs water connectivity from the flood
+surface (an area hazard), not from flooded roads. The owner chose to fix it (ED-13, below).
+
+**The fix, M11 (ED-13): flood areas for boats.** The water surface of each wave becomes a
+`:FloodArea` (T7a), and boat legs are planned across the water body on a 50 m grid. Segment
+hazards stay the only authority for roads.
+
+**Flood areas** (`crisisgraph-events flood areas`, module `areas.py`): the HAND cells more
+than 0.3 m under each wave's level, polygonised, simplified at 15 m, with specks and holes
+under 0.5 ha removed.
+
+| Wave | Level | Area | Polygons | Holes | Vertices | Size |
+|---|---|---|---|---|---|---|
+| 1 | 5 m | 784 km² | 127 | 318 | 52,633 | 1.14 MB |
+| 2 | 7 m | 942 km² | 60 | 307 | 50,897 | 1.10 MB |
+| 3 | 8 m | 1,003 km² | 56 | 314 | 50,038 | 1.08 MB |
+
+The areas cover the whole HAND window, which is larger than the pilot circle; the water
+map keeps only the grid over the pilot's junctions.
+
+**Dry run 2** (`aluva2018-dry2`: the same 50 wave-1 SOS and segment hazards, plus the wave-1
+flood area; then cleaned up):
+
+- The area applied in 0.1 s. Each role rebuilt its water map in about 0.1 s: 104,257 wet
+  cells in 55 water bodies.
+- **40 of 43 incidents became boat missions** (none before): 37 terminal, 3 island (a
+  landing and a walk).
+- All 10 boats launched in place from the flooded Manappuram depot; none needed a road.
+  14 boat legs were assigned within the 600 s drain window; 4 completed, and 8 road
+  evacuations completed from the staging points.
+- Water legs one way: median 27 min, from 0.4 to 83 min. Staging points concentrated on
+  the shore west of UC College: 14 at one junction (10.123 N, 76.316 E).
+- **The boats are the bottleneck**, as expected: 29 boat legs passed the 10-minute
+  waiting threshold (`OVERDUE`) with all 10 boats busy.
+
+**Two findings:**
+
+1. **Water bodies the boats cannot reach.** 8 tasks first escalated `NO_SURFACE_ROUTE`
+   ("no staging point on the shore of the victims' water"). Their victims were in a water
+   body other than the depot's, and the depot has no road out. 5 were converted later,
+   once boats had moved to dry staging points from which they could be towed. 3 were still
+   waiting at the end. This is correct fail-closed behaviour: the system does not invent
+   a boat. In a real flood, boats are brought in by truck from outside the area.
+2. **The road leg ignored the group's size.** 3 road evacuations for 5 or 6 people kept
+   the ambulance the caller asked for (4 seats) and escalated `NO_ELIGIBLE_VEHICLE`. The
+   group plans (T8) that fix this for road pickups did not cover the road leg of a
+   mission (an M6b gap). **Fixed** (owner, 2026-12-10): the road leg now follows the same
+   rule, so those groups get one truck, and a group larger than one vehicle gets several
+   road legs that one trigger sends together.
+
+**Dry run 3** (`aluva2018-dry3`, same inputs, after the fix; then cleaned up): again 40 of
+43 incidents became boat missions. Every group of 5 or 6 planned at that size left with a
+truck or, with a medical need, two ambulances (3 incidents: 4 + 1, 4 + 1, 4 + 2). One road-leg escalation for
+group size was left, and it has a different cause: a repeat caller (D-2) raised the
+headcount from 4 to 5 *after* the mission was planned. Road pickups are topped up when
+that happens; mission road legs are not yet. 2 of 50 reports in this run.
+
+**Canonical run** (`aluva2018`, 2026-12-11, kept; results in `docs/results/aluva2018.json`;
+extraction simulated, demo fleet of 10 boats and 33 road vehicles):
+
+- 3 waves of flood areas and 30,045 segment hazards (66, 37 and 13 s); 400 SOS over 30 min,
+  all accepted and triaged; 355 incidents after repeat callers were attached; 0 blocked
+  double bookings.
+- **298 of 355 incidents became boat missions** (264 terminal, 34 island). 57 were
+  completed by the end of the 30-minute drain (54 boat missions, 3 road pickups).
+- Time to assignment: p50 822 s, p95 2,555 s. The fleet saturates as planned: all 10 boats
+  busy, 255 boat legs past the waiting threshold, while 31 road vehicles stood idle.
+- Shelters: UC College 102 of 600, Taluk Hospital 110 of 120, Town Hall 6 of 250; the
+  flooded Manappuram depot received no one.
+- Sanity checks: NH 544 closed (386 trunk segments); Town Hall and UC College usable as
+  drop-offs; Manappuram under water. The most affected local bodies were Kalamassery (64
+  incidents), Kadungalloor (35), Nedumbassery (27), Keezhmadu (25), Alangad and
+  Chengamanad (23 each).
+
+**Findings:**
+
+1. **Head-of-line blocking in the matcher.** The matcher looks at the first 200 queued
+   tasks (`MATCHER_BATCH_CAP`). Boat legs waiting for a free boat filled that window, so
+   54 later road pickups were never even looked at: not converted, not assigned, not
+   escalated, while road vehicles were idle. Conversions fell from about 15 a minute to 1
+   or 2. Tasks that no vehicle can *ever* carry are kept out of the window; tasks whose
+   vehicles are merely *busy* are not. Not fixed.
+2. **Headcount rising after the plan** (see dry run 3): 7 road legs escalated
+   `NO_ELIGIBLE_VEHICLE`, all on incidents whose repeat callers raised the headcount to 5
+   or 6 after conversion. Not fixed.
 
 ## Tests
 
 ```bash
-cd events && pytest -q && ruff check .    # 40 tests, all on synthetic fixtures
+cd events && pytest -q && ruff check .    # 62 tests, all on synthetic fixtures
 ```
 
 The tests never read the 2018 record or its source texts. They cover:
@@ -333,5 +601,9 @@ The tests never read the 2018 record or its source texts. They cover:
 - Several localities exist in OSM only through facilities named after them (`approximate`).
 - Aluva's wards are not available as polygons. NIUA's ward-level impact classes can only
   weight SOS inside the town once its ward map (Figure 8) is digitised.
-- The flood extent is still open (stage 4b). HAND ignores flow dynamics (backwater from the
-  estuary, embankments, drains); a surface model inflates it under canopy and buildings.
+- The flood extent is modelled (HAND, 8 m, FABDEM), not observed. HAND assumes the same
+  rise everywhere above the local river. It ignores flow dynamics: backwater from the
+  estuary, embankments, and rain or drain flooding on high ground (the SH 16 failure).
+- FABDEM's buildings and forest removal is itself a model, with errors of a few metres in
+  dense towns.
+- The FABDEM-derived extent is CC BY-NC-SA 4.0.

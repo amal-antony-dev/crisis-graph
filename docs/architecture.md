@@ -102,7 +102,11 @@ The matcher does not send the nearest vehicle to each incident as it arrives. Ev
 Two automatic repairs, both decided on graph reachability and never by the model:
 
 - **Group plans (T8).** A group too big for one vehicle, or with no route for the requested vehicle type, gets a different type or several vehicles. The dispatcher is alerted.
-- **Boat-then-road missions.** When flood water cuts the victims off from every depot, the task becomes a boat leg to a staging point and a road leg from there. The water leg is stored as an unverified estimate. Only road legs are verified.
+- **Boat-then-road missions.** When flood water cuts the victims off from every depot, the task becomes a boat leg to a staging point and a road leg from there. The water leg is stored as an unverified estimate. Only road legs are verified. Two planners (3.6a):
+  - **across flood areas** (M11), when any are in force: the boat crosses the water body to a dry staging point on its shore. The staging point must be reachable by the road leg's vehicle from a depot, have a road to a shelter, and be reachable by a boat. It is chosen to minimise water plus road time. Victims on a dry pocket within 500 m of the water get a landing and a walk. A boat already in the water launches in place;
+  - **along flooded roads** (M6b), when no area is in force or the area plan finds nothing: road to a staging point, then one crossing of flooded segments. More than one crossing is a fragmented cut.
+
+  No plan escalates `NO_SURFACE_ROUTE`. The road leg follows the group-plan rule: a group too big for the requested vehicle gets a truck, or several road legs (one trigger sends them all).
 
 ### 3.5 Route on a snapshot, verify against the database
 
@@ -114,6 +118,17 @@ The road graph has 21,256 junctions and 48,626 directed segments. Each role load
 ### 3.6 Hazards are records, never edits to the map
 
 A flooded road is a `:Hazard` record with an author, a reason, a validity period and a version. The imported road data is never changed. This keeps the map rebuildable from source and every closure traceable. One active hazard per segment; a new one supersedes the old, and both stay as history.
+
+### 3.6a Flood areas say where a boat can go, and nothing else (M11)
+
+In a road graph, water exists only where a road is flooded. The first dry run of a synthetic 2018-scale flood (about 1,100 km of road under water, 40% of the network: 18,240 directed segments) showed what that means: every victim needed several water crossings with kilometres of dry road between them, so the corridor planner escalated all 43 tasks. In 2018 the boats crossed the fields between the roads.
+
+A **flood area** (`:FloodArea`, transaction T7a) is a polygon of the water surface, applied by a hazard verifier: an EOC loading a flood extent map, or the surge tool in a synthetic run. The rules:
+
+- **Segment hazards stay the only authority for roads.** A flood area never opens or closes a road, and route verification never reads it.
+- Each role's snapshot rasterises the active areas onto a 50 m grid over the junctions and labels the water bodies (8-connected). It is rebuilt only when the areas change (`area_version`) or one expires.
+- Boat legs across an area are a grid search over one water body. They are stored with their path and shown as unverified estimates.
+- A boat leg records the `area_version` it was planned on. If the areas change before a boat is committed, it is planned again (the staging point can move); a lost plan counts as a failed check towards the three-failure escalation.
 
 ### 3.7 Deduplication is deliberately minimal
 
@@ -151,11 +166,12 @@ Incidents carry the label `:OpsIncident`. The name dates from when the first ser
 | `Reservation` | A vehicle or beds held for a task: `HELD`, `COMMITTED`, `RELEASED`, `EXPIRED` |
 | `Shelter` | A relief hub and depot, with bed counters |
 | `Hazard` | A road closure with provenance and validity |
+| `FloodArea` | A polygon of the water surface, for boats only (M11) |
 | `AuditEvent` | Permanent history |
 | `OutboxEvent` | Events waiting to be published (temporary) |
 | `Command` | A dispatcher command and its result, for replay safety |
 | `LeaseFence` | The highest fencing token seen for a lease |
-| `OverlayState` | The hazard overlay version for a dataset |
+| `OverlayState` | The hazard overlay version and the flood-area version for a dataset |
 | `Junction`, `CONNECTS_TO` | The imported road graph |
 
 Every operational record carries a `dataset` property (one region's data). Tests use their own `TEST-<uuid>` datasets.
@@ -173,6 +189,7 @@ Redis holds only what can be rebuilt: the streams `sos:extract` and `ops:events`
 | T5 | Task complete | reservation released, vehicle available |
 | T6 | Road leg trigger | the waiting road leg is queued |
 | T7 | Hazard change | hazard record, overlay version + 1 |
+| T7a | Flood-area change | area record (superseding one), overlay version + 1, area version + 1 |
 | T8 | Group plan | vehicle type switched or more vehicles added |
 
 ## 5. Observability
@@ -221,7 +238,9 @@ Full numbers, scenarios and seeds are in `load-test-results.md`. All runs are on
 
 **Routing**
 - Travel times come from road class or `maxspeed`. There is no live traffic and no turn cost. A flooded road is closed or open, never slow.
-- Water legs follow road geometry at an assumed boat speed and are never verified.
+- Water legs are never verified. Along flooded roads they follow road geometry; across flood areas they follow a 50 m grid. Both use one assumed boat speed: no current, depth or obstacles.
+- A victim in a water body no boat can reach (the boats are elsewhere and cannot be towed there) escalates. The system does not plan bringing boats in from outside the area.
+- Flood areas are as good as their source. The synthetic run's areas are modelled (HAND), not observed.
 - A route already committed is not re-checked when a new hazard appears on it.
 - Only seven landmarks in the pilot area resolve to a location. Any other described place goes to a person.
 

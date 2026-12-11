@@ -168,6 +168,42 @@ Hazards are `:Hazard` records; nothing is written on `CONNECTS_TO` road segments
 - Water legs follow road geometry (there is no separate water network) and are timed at an assumed boat speed, `BOAT_SPEED_KMH` (default 8 km/h). They are always recorded as **unverified estimates** for the crew to confirm. The road legs before and after are verified live as usual.
 - Baseline geography is still never changed: a mission only reads the overlay.
 
+### Flood areas (M11, 2026-12-10)
+
+A flood area is a polygon of the water surface. It is the second overlay: segment hazards
+say which roads are closed; flood areas say where a boat can go. A flood area never opens
+or closes a road, and route verification never reads it.
+
+```text
+(:FloodArea {area_id, request_id (unique), dataset, label,
+             geometry_json (GeoJSON Polygon | MultiPolygon, WGS84, holes allowed),
+             polygons, vertices, bounds [w, s, e, n],
+             valid_from, valid_until (null = until cleared), actor_id, reason, source,
+             overlay_version, area_version, supersedes, active (true while in force),
+             ended_at, end_reason: SUPERSEDED | CLEARED, ended_by, superseded_by})
+(:OverlayState {dataset, overlay_version, area_version})
+```
+
+- Every change is transaction T7a: the record, `overlay_version` + 1 **and**
+  `area_version` + 1, an audit event and `HAZARDS_CHANGED`, serialised on the same
+  `OverlayState` as T7. Same roles as T7. Replay-safe by `request_id`.
+- Several areas can be active at once; the water surface is their union. A new area can
+  supersede an active one (a rising flood: wave 2 replaces wave 1).
+- Validated before writing: closed rings of at least 4 positions, coordinates in range,
+  at most 200,000 vertices and 8 MB of GeoJSON, and the bounding box must overlap the
+  dataset's junctions. Larger extents are simplified before they are sent.
+- **The water map** (`solver::water`, in each role's `GraphSnapshot`): the junction
+  coordinates are loaded once with the baseline, and a grid is laid over them (local
+  equirectangular projection, 50 m cells, 1 km margin; about 440 × 440 cells for the
+  pilot). The active areas are filled by scanline (even-odd per polygon, so holes stay
+  dry; union across polygons), cut into water bodies (8-connected), and each junction is
+  classified as in water, on a shore (dry, within 60 m of a wet cell), or neither. The map
+  is rebuilt only when `area_version` changes or an area expires.
+- Boat legs across an area are a Dijkstra search over the water body's cells (8-connected,
+  at `BOAT_SPEED_KMH`); boats ignore one-way rules and segment hazards on water. Victims
+  on a dry pocket within 500 m of the water are reached on foot (3 km/h) from the landing.
+- The baseline is never changed.
+
 ## Import pipeline
 
 1. Define and version a polygon boundary for the pilot area (`data/boundaries/aluva-periyar-pilot.geojson`).

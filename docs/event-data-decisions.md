@@ -16,6 +16,8 @@ decision is never edited away: a later one supersedes it, and both stay.
 | ED-08 | 2026-12-10 | The scenario's area unit is the local body, not the Aluva ward | Accepted |
 | ED-09 | 2026-12-10 | The NRSC map of 21 Aug is not the peak flood extent | Accepted; supersedes part of 2026-11-30 decision "digitise the NRSC map first" |
 | ED-10 | 2026-12-10 | The peak extent is modelled from terrain (HAND), calibrated to the record | Accepted |
+| ED-11 | 2026-12-10 | The DEM is FABDEM (bare earth), not Copernicus GLO-30 (surface) | Accepted (owner); licence CC BY-NC-SA 4.0 |
+| ED-12 | 2026-12-10 | HAND drainage by Priority-Flood + epsilon conditioning and D8, seeded at the mapped rivers, not pysheds conditioning | Accepted; amended the same day (see below) |
 
 ---
 
@@ -176,3 +178,113 @@ the UC College camp dry; NIUA's ward 13 on high ground and unflooded.
   later must be inside the modelled peak.
 - HAND ignores flow dynamics: backwater, embankments and drains. That is a stated
   limitation.
+
+## ED-11: FABDEM, a bare-earth DEM
+
+**Context.** On Copernicus GLO-30, no HAND threshold satisfied the calibration targets. The
+building target needed at least 9 m and the dry station at most 8.8 m. GLO-30 is a surface
+model: at 30 m, roofs and coconut canopy raise the "ground" exactly where NIUA's statements
+apply.
+
+**Options.**
+
+- (a) Keep GLO-30 and report the failure.
+- (b) FABDEM V1-2: the same Copernicus data with forests and buildings removed by machine
+  learning (Hawker et al. 2022), built for flood modelling. Licence CC BY-NC-SA 4.0.
+- (c) SRTM or other 30 m DEMs: older (2000), also surface models.
+- (d) Kerala's LiDAR or Cartosat DEMs: not openly available.
+
+**Decision.** (b), the owner's decision of 2026-12-10, accepting the licence.
+
+**Consequences.**
+
+- Non-commercial use only. Anything derived from FABDEM, including the published flood
+  extent, must carry CC BY-NC-SA 4.0 and attribute FABDEM.
+- Two 10° × 10° zips are downloaded (1.33 GB and 90 MB). Only the two 1° tiles needed are
+  kept (42 MB); the zip checksums are recorded so the download can be repeated and
+  checked.
+- On the same grid, the median HAND in the window drops from 12.1 m (GLO-30) to 7.4 m.
+  This is what removing buildings and canopy should do.
+
+## ED-12: HAND by least-cost priority flood
+
+**Context.** pysheds conditioning (fill pits, fill depressions, resolve flats, then D8)
+left 979 pits and 2,156 flat cells on FABDEM. Removing buildings makes the delta flatter.
+Every cell upstream of a pit gets no HAND. Around CIAL, 88% of cells within 1 km had none:
+the flow path stopped at a pit 1.7 km north, near Chengal Thodu. Repeating the
+conditioning did not converge: about 260 pits and 2,200 flats remained after 8 passes.
+
+**Options.**
+
+- (a) Keep pysheds and accept the gaps.
+- (b) Another library (WhiteboxTools, RichDEM): a new binary dependency to fix one step.
+- (c) Write the drainage step: a least-cost priority flood (Priority-Flood, Barnes et al.
+  2014; the same idea as GRASS `r.watershed`). It is seeded with the river cells and the
+  window edge, and each cell inherits the drain cell of the cell that reached it.
+
+**Decision.** (c). It is about 60 lines, runs in about 8 s on 2.6 million cells, and by
+construction reaches every valid cell. Rivers become outlets directly, so the 20 m stream
+burn is no longer needed.
+
+**Consequences.**
+
+- Cells whose least-cost path reaches the window edge before a mapped river get no HAND.
+  That is 0% of the pilot, and 19% of the window (the sea, backwaters and far corners).
+- pysheds and the numpy pin can leave the `flood` extra when the code moves into the
+  package.
+- On the same method, GLO-30 also improves (the CIAL gap disappears), but it passes all
+  targets only at exactly 12 m. There, one SH 16 segment floods and the station clears by
+  0.3 m. That fit is fragile, so ED-11 stands.
+
+**Amendment (2026-12-10, when the code moved into the package).** A synthetic test (a valley
+with a sloping river) showed that pure least-cost inheritance assigns cells to river cells
+*downstream* of them. The lowest river cell is popped first, so the drain slides one cell
+down-valley for every cell of distance from the river. The valley test gave 5.5 m where
+5 m is right; on the Periyar the bias could reach about a metre several kilometres from the
+river. The method is now the standard pairing (Barnes et al. 2014):
+
+1. the priority flood only *conditions* the surface, raising depressions and flats by
+   1e-5 m per step so every non-seed cell has a strictly lower neighbour;
+2. each cell follows steepest descent (D8) on that surface, and inherits the seed it ends
+   at.
+
+Every cell is still reached, with no pits and no flats. On the real data, the
+calibration's pass/fail pattern did not change, and the point values moved by less than
+0.1 m.
+
+
+## ED-13: flood areas for boats (pipeline milestone M11)
+
+**Date:** 2026-12-10. **Decided by:** the owner (option C, then the plan approved as
+written).
+
+**Context.** The first dry run of the synthetic flood (Stage 5) escalated all 43 tasks as
+`NO_SURFACE_ROUTE`. The boat planner models one cut corridor in the road graph. In a
+regional flood the victims are several water crossings from any dry road, and in a road
+graph water exists only where a road is flooded. A better planner on roads alone served
+only 7 to 21 of 40 victims.
+
+**Options.**
+
+- (a) Accept the limit and run the scenario with fewer, closer victims.
+- (b) A better corridor planner on roads only (three phases, boats ignore one-way rules).
+- (c) Add the water surface itself: a flood-area overlay, and boat legs across it.
+
+**Decision.** (c). Choices inside it, all as proposed in the plan:
+
+- flood areas only say where a boat can go; segment hazards stay the only authority for
+  roads and route verification;
+- a 50 m grid, a shore within 60 m of a wet cell, walks of at most 500 m, and boats ignore
+  one-way rules and segment hazards on water;
+- the polygon fill is written in the crate (scanline, about 40 lines), not the `geo`
+  crate;
+- the work is milestone M11, done before the knowledge-graph run.
+
+**Consequences.**
+
+- `flood areas` writes one polygon per wave: the HAND cells more than 0.3 m under that
+  wave's level (the same depth that closes a road), polygonised, simplified at 15 m, with
+  specks and holes under 0.5 ha removed. About 50,000 vertices and 1.1 MB per wave.
+- The water legs remain estimates. The grid has no current, depth or obstacles, and the
+  areas in the synthetic run are modelled.
+- The corridor planner stays, for when no area is in force and as a fallback.
