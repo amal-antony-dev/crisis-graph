@@ -2,13 +2,16 @@
 
 crisisgraph-events hash      --sources S [--root R]           record missing hashes
 crisisgraph-events validate  --sources S --claims C [--root R] [--show-pages]
-crisisgraph-events places    build|check   (gazetteer, stage 3; see --help)
+crisisgraph-events places    build|check|bind   (gazetteer, stage 3; see --help)
+crisisgraph-events flood     hand|calibrate|segments|reach|areas   (stage 4b; needs the `flood` extra)
+crisisgraph-events scenario  plan   (hazard waves and SOS for the surge tool; synthetic)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -141,6 +144,134 @@ def _places_bind(args: argparse.Namespace) -> int:
     return 0 if not b.problems else 1
 
 
+def _flood_hand(args: argparse.Namespace) -> int:
+    from . import flood
+
+    st = flood.build_hand(args.dem, args.osm_dir, args.out)
+    print(f"cells: valid {st.valid}, to river {st.to_river}, to edge {st.to_edge}, "
+          f"unreached {st.unreached}; median HAND {st.p50:.1f} m -> {args.out}")
+    return 0 if st.unreached == 0 else 1
+
+
+def _flood_calibrate(args: argparse.Namespace) -> int:
+    from . import flood
+
+    targets = flood.load_targets(args.targets)
+    places = {p.place_id: p.model_dump(mode="json") for p in gz.load_places(args.places, gz.GazetteerReport())}
+    roads = {}
+    for line in (args.bindings / "place-bindings.jsonl").read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if row.get("segment_ids"):
+            roads[row["place_id"]] = row["segment_ids"]
+    inp = flood.prepare_calibration(targets, args.hand, places, args.areas, roads, args.segments,
+                                    args.buildings)
+    thresholds = [float(t) for t in range(args.min, args.max + 1)]
+    print("thr  " + "  ".join(t.target_id for t in targets) + "  passes")
+    for thr in thresholds:
+        res = flood.evaluate(targets, inp, thr)
+        cells = "  ".join(("pass" if res[t.target_id] else "FAIL").center(len(t.target_id)) for t in targets)
+        print(f"{thr:4.0f}  {cells}  {sum(res.values())}/{len(targets)}")
+    best = flood.valid_interval(targets, inp, thresholds)
+    runs: list[list[float]] = []
+    for b in best:
+        if runs and b - runs[-1][-1] == 1.0:
+            runs[-1].append(b)
+        else:
+            runs.append([b])
+    n_best = sum(flood.evaluate(targets, inp, best[0]).values())
+    print(f"most targets passed ({n_best}/{len(targets)}):",
+          "; ".join(f"{r[0]:g} to {r[-1]:g} m" if len(r) > 1 else f"{r[0]:g} m" for r in runs))
+    for r in runs:
+        failed = [k for k, ok in flood.evaluate(targets, inp, r[0]).items() if not ok]
+        print(f"  {r[0]:g} to {r[-1]:g} m fails: {', '.join(failed) or 'none'}")
+    for place, v in inp.point_hand.items():
+        print(f"HAND around {place}: {v:.1f} m")
+    return 0
+
+
+def _flood_segments(args: argparse.Namespace) -> int:
+    from . import flood
+
+    body = json.loads((args.bindings / "junction-local-body.json").read_text(encoding="utf-8"))
+    rows = flood.segment_flood(args.hand, args.segments, args.threshold, body)
+    flood.write_jsonl(rows, args.out)
+    for cut in (0.0, 0.3, 1.0, 3.0):
+        n = sum(r.max_depth_m > cut for r in rows)
+        print(f"depth > {cut:.1f} m: {n} of {len(rows)} directed segments")
+    return 0
+
+
+def _flood_areas(args: argparse.Namespace) -> int:
+    from . import areas
+
+    levels = [float(x) for x in args.levels.split(",")]
+    built = areas.build_areas(args.hand, levels, args.min_depth)
+    areas.write([row for row, _ in built], args.out)
+    for _, st in built:
+        print(f"wave {st.wave}  level {st.level_m:g} m  {st.area_km2} km2  {st.polygons} polygons  "
+              f"{st.holes} holes  {st.vertices} vertices  {st.bytes / 1e6:.2f} MB")
+    print(f"wrote {args.out}")
+    return 0
+
+
+def _flood_reach(args: argparse.Namespace) -> int:
+    from . import flood, reach
+
+    rows = [json.loads(x) for x in args.segment_flood.read_text(encoding="utf-8").splitlines()]
+    closed = {r["segment_id"] for r in rows if r["max_depth_m"] > args.close_depth}
+    raster = flood.HandRaster(args.hand)
+    wet = set()
+    for f in json.loads(args.junctions.read_text(encoding="utf-8"))["features"]:
+        lon, lat = f["geometry"]["coordinates"]
+        v = raster.at(*raster.native(lon, lat))
+        if not math.isnan(v) and v < args.threshold:
+            wet.add(f["properties"]["junction_id"])
+    hubs = json.loads(args.hubs.read_text(encoding="utf-8"))["hubs"]
+    rep = reach.gate(reach.load_edges(args.segments), {h: v["junction"] for h, v in hubs.items()},
+                     hubs, closed, wet)
+    print(f"closed segments (depth > {args.close_depth} m): {len(closed)}")
+    print(f"junctions: {rep.junctions}; under water: {rep.wet_junctions}")
+    for h in rep.hubs:
+        print(f"  {h.hub:20} {h.asset:9} vehicles {h.vehicles:2}  reaches {h.reaches:6} junctions"
+              f"{'  (hub under water)' if h.hub_flooded else ''}")
+    for a in reach.ASSETS:
+        print(f"servable by {a}: {rep.servable[a]} junctions ({rep.servable_wet[a]} of them under water)")
+    print(f"under-water junctions no road vehicle can serve (boat candidates): {rep.wet_road_cut}")
+    return 0
+
+
+def _scenario_plan(args: argparse.Namespace) -> int:
+    from . import flood
+    from . import scenario as sc
+
+    rows = [json.loads(x) for x in args.segment_flood.read_text(encoding="utf-8").splitlines()]
+    seg_min = {r["segment_id"]: r["min_hand_m"] for r in rows}
+    outs = {r["from_junction_id"] for r in rows}
+    ins = {r["to_junction_id"] for r in rows}
+    raster = flood.HandRaster(args.hand)
+    j_hand, j_xy = {}, {}
+    for f in json.loads(args.junctions.read_text(encoding="utf-8"))["features"]:
+        lon, lat = f["geometry"]["coordinates"]
+        jid = f["properties"]["junction_id"]
+        j_hand[jid] = raster.at(*raster.native(lon, lat))
+        j_xy[jid] = (lat, lon)
+    body = json.loads((args.bindings / "junction-local-body.json").read_text(encoding="utf-8"))
+    places = {p.place_id: p for p in gz.load_places(args.places, gz.GazetteerReport())}
+    named = []
+    for line in (args.bindings / "place-bindings.jsonl").read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        p = places.get(row["place_id"])
+        if row.get("junction_id") and p is not None and p.point is not None:
+            named.append((p.name, p.point.lat, p.point.lon))
+    p = sc.plan(junction_hand=j_hand, junction_xy=j_xy, junction_body=body, routable=outs & ins,
+                segment_min_hand=seg_min, named_places=sorted(named), n_reports=args.reports,
+                seed=args.seed, close_depth_m=args.close_depth)
+    sc.write(p, args.out_dir)
+    print(json.dumps(sc.summary(p), indent=2, ensure_ascii=False))
+    print(f"-> {args.out_dir}/hazard-plan.jsonl, {args.out_dir}/sos-plan.jsonl")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="crisisgraph-events")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -184,7 +315,58 @@ def main(argv: list[str] | None = None) -> int:
     bb.add_argument("--segments", type=Path, required=True)
     bb.add_argument("--raw-osm", type=Path, required=True)
     bb.add_argument("--out-dir", type=Path, required=True)
+    fl = sub.add_parser("flood").add_subparsers(dest="flood_cmd", required=True)
+    fh = fl.add_parser("hand", help="HAND raster by least-cost priority flood (ED-12)")
+    fh.add_argument("--dem", type=Path, required=True)
+    fh.add_argument("--osm-dir", type=Path, required=True, help="rivers-utm.geojson, water-utm.geojson")
+    fh.add_argument("--out", type=Path, required=True)
+    fc = fl.add_parser("calibrate", help="test thresholds against the record's statements")
+    fc.add_argument("--hand", type=Path, required=True)
+    fc.add_argument("--targets", type=Path, required=True)
+    fc.add_argument("--places", type=Path, required=True)
+    fc.add_argument("--areas", type=Path, required=True)
+    fc.add_argument("--bindings", type=Path, required=True, help="directory from `places bind`")
+    fc.add_argument("--segments", type=Path, required=True)
+    fc.add_argument("--buildings", type=Path, help="building footprints in the HAND raster's CRS")
+    fc.add_argument("--min", type=int, default=2)
+    fc.add_argument("--max", type=int, default=20)
+    fs = fl.add_parser("segments", help="flood depth and wet share per directed segment")
+    fs.add_argument("--hand", type=Path, required=True)
+    fs.add_argument("--segments", type=Path, required=True)
+    fs.add_argument("--threshold", type=float, required=True)
+    fs.add_argument("--bindings", type=Path, required=True)
+    fs.add_argument("--out", type=Path, required=True)
+    fr = fl.add_parser("reach", help="what the road fleet can still reach (plan step A3)")
+    fr.add_argument("--segment-flood", type=Path, required=True)
+    fr.add_argument("--segments", type=Path, required=True)
+    fr.add_argument("--junctions", type=Path, required=True)
+    fr.add_argument("--hand", type=Path, required=True)
+    fr.add_argument("--threshold", type=float, required=True)
+    fr.add_argument("--close-depth", type=float, default=0.3)
+    fr.add_argument("--hubs", type=Path, required=True)
+    fa = fl.add_parser("areas", help="flood-area polygons per wave for the surge tool (M11)")
+    fa.add_argument("--hand", type=Path, required=True)
+    fa.add_argument("--levels", default="5,7,8", help="water level of each wave, metres of HAND")
+    fa.add_argument("--min-depth", type=float, default=0.3, help="same as the scenario's road closure depth")
+    fa.add_argument("--out", type=Path, required=True)
+    sp = sub.add_parser("scenario").add_subparsers(dest="scenario_cmd", required=True)
+    spp = sp.add_parser("plan", help="hazard waves and SOS plan for the surge tool (synthetic)")
+    spp.add_argument("--segment-flood", type=Path, required=True)
+    spp.add_argument("--junctions", type=Path, required=True)
+    spp.add_argument("--hand", type=Path, required=True)
+    spp.add_argument("--bindings", type=Path, required=True)
+    spp.add_argument("--places", type=Path, required=True)
+    spp.add_argument("--reports", type=int, default=400)
+    spp.add_argument("--seed", type=int, default=2018)
+    spp.add_argument("--close-depth", type=float, default=0.3)
+    spp.add_argument("--out-dir", type=Path, required=True)
     args = ap.parse_args(argv)
+    if args.cmd == "scenario":
+        return _scenario_plan(args)
+    if args.cmd == "flood":
+        cmds = {"hand": _flood_hand, "calibrate": _flood_calibrate, "segments": _flood_segments,
+                "reach": _flood_reach, "areas": _flood_areas}
+        return cmds[args.flood_cmd](args)
     if args.cmd == "places":
         cmds = {"build": _places_build, "check": _places_check, "bind": _places_bind}
         return cmds[args.places_cmd](args)
