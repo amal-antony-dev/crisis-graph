@@ -31,7 +31,8 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use crisis_graph::api::{
-    console_routes, event_routes, hazard_routes, intake_routes, ApiState, ConsoleApiState, EventHub, HazardApiState,
+    ask_routes, console_routes, event_routes, hazard_routes, intake_routes, ApiState, AskApiState, ConsoleApiState,
+    EventHub, HazardApiState, DEFAULT_ASK_URL,
     OperatorTokens,
 };
 use crisis_graph::config::Config;
@@ -162,6 +163,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 operators: operators.clone(),
                 default_dataset: config.params.graph_dataset.clone(),
             }))
+            .merge(ask_routes(AskApiState::new(
+                operators.clone(),
+                std::env::var("KG_ASK_URL").unwrap_or_else(|_| DEFAULT_ASK_URL.to_string()),
+            )))
             .merge(console_routes(ConsoleApiState {
                 repo: repo.clone(),
                 state: StateManager::new(repo_neo4j.clone()),
@@ -384,7 +389,7 @@ async fn load_snapshot(
 fn console_files() -> axum::Router {
     use tower_http::services::{ServeDir, ServeFile};
     let mut router = axum::Router::new();
-    for path in ["/", "/intake", "/incidents", "/hazards", "/fleet", "/alerts"] {
+    for path in ["/", "/intake", "/incidents", "/hazards", "/fleet", "/alerts", "/ask"] {
         router = router.route_service(path, ServeFile::new("web/index.html"));
     }
     router.fallback_service(ServeDir::new("web"))

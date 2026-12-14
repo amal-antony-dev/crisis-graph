@@ -18,7 +18,7 @@ A flood emergency-dispatch pipeline in Rust. It reads SOS reports in English, Ma
 4. **Verification.** Before a vehicle is committed, every segment of its route is checked against the live hazard records.
 5. **Dispatch.** An operations console shows incidents, routes, the fleet and alerts live. Dispatchers can review, merge, split and re-queue.
 
-It also handles victims cut off by flood water (a boat leg, then a road leg) and groups too large for one vehicle.
+It also handles victims cut off by flood water (a boat leg, then a road leg) and groups too large for one vehicle. After a run, operators can ask questions about it in the console ("Ask the run"): a model picks fixed read-only graph queries, and code checks every number in the answer against the rows.
 
 ## How it is built
 
@@ -121,6 +121,13 @@ cargo run --release --bin surge -- cleanup --run-id demo      # removes everythi
 Serving the fine-tuned model is described in [docs/triage-inference-integration.md](docs/triage-inference-integration.md). The adapter weights are not in this repository.
 
 Dispatcher actions in the console need an operator token (`OPERATOR_TOKENS` in `.env.example`).
+
+Questions about the kept run ("Ask the run" in the console, or the command line) need the `events` package with its `graph` extra, and `GEMINI_KEY` or `GROQ_API_KEY`:
+
+```bash
+events/.venv/bin/crisisgraph-events serve          # 127.0.0.1:8766, used by the api role
+events/.venv/bin/crisisgraph-events ask "Which relief hubs ran out of beds, and when?"
+```
 
 ## Tests
 

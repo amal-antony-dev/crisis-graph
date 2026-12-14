@@ -98,7 +98,8 @@ crisis-graph/
 │   ├── geospatial/                    # OSM normalization, topology splitting, and validation
 │   ├── ingestion/                     # LLM extractor, landmark lookup, location policy (F-1)
 │   ├── models/
-│   ├── api/                           # intake, hazard command, console API + commands, SSE events, operator tokens
+│   ├── api/                           # intake, hazard command, console API + commands, SSE events, operator tokens,
+│   │                                  # ask proxy to the knowledge-graph service
 │   ├── graph/                         # shared graph snapshot (baseline once + hazard overlay)
 │   ├── matcher/                       # matcher role: priority queue, tiered Hungarian assignment, T2/T3
 │   ├── sim/                           # simulated driver (demo only); surge scenarios + run cleanup
@@ -117,7 +118,7 @@ crisis-graph/
     ├── triage_worker_tests.rs         # checkpoint reuse, duplicates, D-2/D-3, breaker, dead letters
     ├── graph_hazard_tests.rs          # hazard records/T7, flood areas/T7a, snapshot swap and water map, hazard API
     ├── matcher_tests.rs               # allocation: overbooking race, resume, fencing, failover, tiers
-    ├── console_api_tests.rs           # console API, review/complete commands, SSE replay, end-to-end dispatch
+    ├── console_api_tests.rs           # console API, review/complete commands, SSE replay, end-to-end dispatch, ask proxy
     ├── dispatcher_commands_tests.rs   # merge/split (T4), vehicle status and breakdown, simulated driver
     ├── mission_tests.rs               # boat-then-road missions: conversion, trigger (T6), completion, cancel,
     │                                  # flood areas (M11): terminal/island, launch in place, re-plan
@@ -356,6 +357,8 @@ cargo run --bin load_baseline_graph -- \
   --dataset aluva-periyar-pilot \
   --clean
 ```
+
+**Questions about a run** (knowledge graph, `events/`): `crisisgraph-events graph load|check` builds the layer (places, local bodies, `IN_AREA` on junctions; no edges on operational records); `kg_queries.py` holds eight read-only Cypher templates scoped to one run; `kg_ask.py` is the LangGraph flow (route → resolve places → run → answer → code check of every number and record); `crisisgraph-events ask "…"` on the command line, `crisisgraph-events serve` on `127.0.0.1:8766` for the console. The api role proxies `POST /api/v1/ask` (`src/api/ask.rs`, any operator token, `KG_ASK_URL`). It never routes, never writes, and never sees the frozen test sets. The evaluation set and gold answers are in `events/eval/` (`graph gold`).
 
 `--clean` deletes the knowledge layer's `IN_AREA` links with the junctions. Afterwards run `events/.venv/bin/crisisgraph-events graph load --run-results docs/results/aluva2018-r2.json --code-commit b0b4744` (see `docs/geospatial-data-engineering.md`, "Knowledge layer").
 

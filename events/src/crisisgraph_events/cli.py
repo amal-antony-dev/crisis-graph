@@ -7,6 +7,7 @@ crisisgraph-events flood     hand|calibrate|segments|reach|areas   (stage 4b; ne
 crisisgraph-events scenario  plan   (hazard waves and SOS for the surge tool; synthetic)
 crisisgraph-events graph     load|check|gold   (knowledge layer in Neo4j; needs the `graph` extra)
 crisisgraph-events ask       "question"   (answers from the kept run, read-only; needs the `graph` extra)
+crisisgraph-events serve     [--port 8766] (the same, on 127.0.0.1 for the console's Ask panel)
 """
 
 from __future__ import annotations
@@ -467,9 +468,19 @@ def main(argv: list[str] | None = None) -> int:
     ak.add_argument("--dataset", default="aluva-periyar-pilot")
     ak.add_argument("--json", action="store_true", help="the full trace: route, calls, rows, checks")
     ak.add_argument("--env", type=Path, default=Path(".env"))
+    sv = sub.add_parser("serve", help="the ask flow as a localhost service for the console")
+    sv.add_argument("--port", type=int, default=8766)
+    sv.add_argument("--run-id", default="aluva2018-r2")
+    sv.add_argument("--dataset", default="aluva-periyar-pilot")
+    sv.add_argument("--env", type=Path, default=Path(".env"))
     args = ap.parse_args(argv)
     if args.cmd == "ask":
         return _ask(args)
+    if args.cmd == "serve":
+        from . import kg_serve
+
+        kg_serve.serve(args.port, args.run_id, args.dataset, args.env)
+        return 0
     if args.cmd == "graph":
         return _graph_gold(args) if args.graph_cmd == "gold" else _graph(args)
     if args.cmd == "scenario":

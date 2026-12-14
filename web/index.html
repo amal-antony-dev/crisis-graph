@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="/style.css?v=9">
+  <link rel="stylesheet" href="/style.css?v=10">
 </head>
 <body>
   <div class="shell">
@@ -22,6 +22,7 @@
         <a href="/hazards" data-route="/hazards"><span>04</span>Hazards</a>
         <a href="/fleet" data-route="/fleet"><span>05</span>Fleet &amp; beds</a>
         <a href="/alerts" data-route="/alerts"><span>06</span>Alerts<em class="nav-badge danger" id="nav-alerts" hidden></em></a>
+        <a href="/ask" data-route="/ask"><span>07</span>Ask the run</a>
       </nav>
       <div class="rail-foot">
         <div class="connection"><i id="feed-dot"></i><span id="feed-label">Connecting live feed</span></div>
@@ -155,10 +156,32 @@
           <article class="panel"><div class="panel-head"><div><p class="kicker">sos:extract:dead</p><h2>Dead letters</h2></div></div><div id="dead-letters" class="compact-list"></div></article>
         </div>
       </section>
+
+      <!-- Ask the run (knowledge graph, read-only) -->
+      <section class="view" id="view-ask" data-view="/ask">
+        <div class="ask-layout">
+          <article class="panel">
+            <div class="panel-head"><div><p class="kicker">Knowledge graph · read-only</p><h2>Ask about the kept flood run</h2></div></div>
+            <form id="ask-form" class="ask-form" autocomplete="off">
+              <label for="ask-input">Question</label>
+              <textarea id="ask-input" rows="2" maxlength="500" placeholder="e.g. How many people in Chengamanad were still waiting for help?"></textarea>
+              <button class="button primary" id="ask-submit" type="submit">Ask</button>
+              <small id="ask-hint"></small>
+            </form>
+            <div id="ask-answers" class="ask-answers"></div>
+          </article>
+          <article class="panel ask-notes">
+            <p class="kicker">How answers are made</p>
+            <p class="supporting small">Answers come from the <b>simulated</b> run <code>aluva2018-r2</code> (a synthetic 2018-scale Periyar flood), not from live operations.</p>
+            <p class="supporting small">A model picks fixed, read-only queries; code finds the places and runs them; the model writes the answer from the rows; code checks that every number is in the rows. Answers that fail the check are replaced by the rows themselves.</p>
+            <p class="supporting small">It never gives routes and never dispatches: those stay with the routing engine and the commands on the other pages.</p>
+          </article>
+        </div>
+      </section>
     </main>
   </div>
   <div class="toast-region" id="toast-region" aria-live="polite"></div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="/app.js?v=9"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>

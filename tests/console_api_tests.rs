@@ -25,7 +25,10 @@ use serde_json::{json, Value};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
-use crisis_graph::api::{console_routes, event_body, intake_routes, token_hash_hex, ApiState, ConsoleApiState, EventHub, OperatorTokens};
+use crisis_graph::api::{
+    ask_routes, console_routes, event_body, intake_routes, token_hash_hex, ApiState, AskApiState, ConsoleApiState, EventHub,
+    OperatorTokens,
+};
 use crisis_graph::config::{Config, PipelineParams};
 use crisis_graph::db::{ensure_ops_schema, Neo4jClient, OpsRepository, RedisClient, StateManager};
 use crisis_graph::graph::GraphSnapshot;
@@ -697,4 +700,70 @@ async fn dispatch_runs_end_to_end_on_the_new_pipeline() {
     stop.trigger();
     let _ = roles.await;
     ctx.cleanup().await;
+}
+
+/// `POST /api/v1/ask` (knowledge graph, step 4b): token required, question
+/// size checked here, forwarded with the operator's ID, and a stopped
+/// service is a clear 503. Needs no Neo4j or Redis: the flow is faked.
+#[tokio::test]
+async fn ask_proxy_requires_a_token_and_forwards_the_question() {
+    use axum::{routing::post, Json, Router};
+
+    let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let upstream_seen = seen.clone();
+    let upstream = Router::new().route(
+        "/ask",
+        post(move |Json(body): Json<Value>| {
+            let seen = upstream_seen.clone();
+            async move {
+                seen.lock().unwrap().push(body);
+                Json(json!({ "outcome": "answered", "answer": "7 people." }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/ask", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let (operators, _) = OperatorTokens::parse(&format!("obs:OBSERVER:{}", token_hash_hex(OBSERVER)));
+    let operators = Arc::new(operators);
+    let serve = |url: String| async {
+        let app = ask_routes(AskApiState::new(operators.clone(), url));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    };
+    let base = serve(upstream_url).await;
+    let client = reqwest::Client::new();
+    let ask = |token: Option<&str>, question: String| {
+        let mut request = client.post(format!("{base}/api/v1/ask")).json(&json!({ "question": question }));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        request.send()
+    };
+
+    assert_eq!(ask(None, "How many?".into()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(ask(Some("guess"), "How many?".into()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(ask(Some(OBSERVER), "  ".into()).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(ask(Some(OBSERVER), "x".repeat(501)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert!(seen.lock().unwrap().is_empty(), "refused requests never reach the flow");
+
+    let answered = ask(Some(OBSERVER), " How many? ".into()).await.unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(answered.json::<Value>().await.unwrap()["answer"], "7 people.");
+    assert_eq!(*seen.lock().unwrap(), vec![json!({ "question": "How many?", "actor_id": "obs" })]);
+
+    // Nothing listens on the discard port: the service is "not running".
+    let down = serve("http://127.0.0.1:9/ask".into()).await;
+    let status = client
+        .post(format!("{down}/api/v1/ask"))
+        .bearer_auth(OBSERVER)
+        .json(&json!({ "question": "How many?" }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }

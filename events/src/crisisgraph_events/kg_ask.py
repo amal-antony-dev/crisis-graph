@@ -31,6 +31,7 @@ from . import kg_queries as q
 GEMINI_MODEL = "gemini-3.5-flash"
 GROQ_MODEL = "openai/gpt-oss-120b"
 MAX_CALLS = 3
+MODEL_TIMEOUT_S = 20  # per model call; a slow Gemini moves to Groq instead of blocking
 PLACE_ARGS = {"local_body": "local body", "near_place": "place", "road": "road"}
 
 TEMPLATE_GUIDE = """\
@@ -131,6 +132,9 @@ class Brain:
                 return out
             except Exception as e:  # noqa: BLE001 - any failure moves to the fallback
                 errors.append(f"{name}: {type(e).__name__}")
+                status = getattr(e, "code", None) or getattr(getattr(e, "response", None), "status_code", None)
+                self.calls.append({"model": name, "seconds": round(time.monotonic() - started, 2),
+                                   "failed": type(e).__name__ + (f" {status}" if status else "")})
         raise BrainError("; ".join(errors))
 
     def _gemini(self, system: str, user: str) -> tuple[str, int | None]:
@@ -139,7 +143,8 @@ class Brain:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=self.gemini_key)
+        client = genai.Client(api_key=self.gemini_key,
+                              http_options=types.HttpOptions(timeout=MODEL_TIMEOUT_S * 1000))
         r = client.models.generate_content(
             model=GEMINI_MODEL,
             contents=user,
@@ -159,7 +164,7 @@ class Brain:
             headers={"Authorization": f"Bearer {self.groq_key}"},
             json={"model": GROQ_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
-            timeout=60,
+            timeout=MODEL_TIMEOUT_S,
         )
         r.raise_for_status()
         body = r.json()

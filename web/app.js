@@ -22,6 +22,7 @@ const pageMeta = {
   "/hazards": ["Operational overlay", "Hazards"],
   "/fleet": ["Resources", "Fleet & beds"],
   "/alerts": ["Needs attention", "Alerts"],
+  "/ask": ["Knowledge graph", "Ask the run"],
 };
 
 // Event type -> parts of the console to refetch.
@@ -140,6 +141,7 @@ function bindEvents() {
     renderSegmentChoices();
     renderHazardList();
   });
+  document.getElementById("ask-form").addEventListener("submit", submitQuestion);
   document.getElementById("incident-search").addEventListener("input", renderIncidentList);
   document.getElementById("incident-filter").addEventListener("change", renderIncidentList);
   document.getElementById("refresh-incidents").addEventListener("click", () => refresh(["incidents", "selected"]));
@@ -1114,6 +1116,59 @@ function renderToken() {
   const label = document.getElementById("token-state");
   if (token()) { label.textContent = "Token set for this tab · actions enabled"; label.className = "ok"; }
   else { label.textContent = "No token: read-only"; label.className = ""; }
+  document.getElementById("ask-submit").disabled = !token();
+  setText("ask-hint", token() ? "Answers usually take 10 to 45 seconds." : "Paste an operator token to ask (any role).");
+}
+
+// ------------------------------------------------------------ ask the run (knowledge graph)
+
+const ASK_OUTCOMES = {
+  answered: ["Checked", "ok"],
+  unchecked: ["Unchecked: query rows shown", "warn"],
+  refused: ["Declined", "warn"],
+  clarify: ["Needs a clearer question", "warn"],
+  error: ["Failed", "warn"],
+};
+const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+async function submitQuestion(event) {
+  event.preventDefault();
+  const input = document.getElementById("ask-input");
+  const question = input.value.trim();
+  if (!question) return;
+  const button = document.getElementById("ask-submit");
+  button.disabled = true;
+  button.textContent = "Asking…";
+  const slot = document.createElement("div");
+  slot.className = "ask-card pending";
+  slot.innerHTML = `<p class="ask-q">${escapeHtml(question)}</p><p class="supporting small">Querying the graph…</p>`;
+  document.getElementById("ask-answers").prepend(slot);
+  try {
+    const { data } = await api("/ask", { method: "POST", body: { question }, auth: true });
+    slot.outerHTML = askCard(question, data);
+    input.value = "";
+  } catch (error) {
+    const reason = error.status === 503 ? "The knowledge-graph service is not running (crisisgraph-events serve)." : commandError(error);
+    slot.outerHTML = askCard(question, { outcome: "error", answer: reason });
+  } finally {
+    button.textContent = "Ask";
+    renderToken();
+  }
+}
+
+function askCard(question, d) {
+  const [label, kind] = ASK_OUTCOMES[d.outcome] || [d.outcome || "?", "warn"];
+  const records = (d.records || []).map((r) => RECORD_ID.test(r)
+    ? `<a href="/incidents" data-open-incident="${escapeHtml(r)}"><code>${escapeHtml(r.slice(0, 8))}</code></a>`
+    : `<code>${escapeHtml(r)}</code>`).join(" ");
+  const queries = (d.queries || []).map((q) => `<code>${escapeHtml(q.template)}(${escapeHtml(Object.entries(q.args || {}).map(([k, v]) => `${k}=${v}`).join(", "))})</code>`).join(" ");
+  const models = (d.model_calls || []).map((m) => m.failed ? `${m.model} failed (${m.failed})` : m.model).join(", ");
+  const meta = [queries && `queries ${queries}`, models && `model ${escapeHtml(models)}`, d.seconds != null && `${d.seconds} s`].filter(Boolean).join(" · ");
+  return `<div class="ask-card"><p class="ask-q">${escapeHtml(question)}</p>
+    <div class="badge-row"><span class="flag ${kind === "warn" ? "warn" : ""}">${escapeHtml(label)}</span>${(d.checks?.attempts || 0) > 1 ? '<span class="flag">rewritten once after the number check</span>' : ""}</div>
+    <div class="ask-a">${escapeHtml(d.answer || "")}</div>
+    ${records ? `<p class="supporting small">Records: ${records}</p>` : ""}
+    ${meta ? `<p class="supporting small">${meta}</p>` : ""}</div>`;
 }
 
 function dot(kind, online, label) {

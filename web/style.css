@@ -362,3 +362,13 @@ textarea:focus, input:focus, select:focus { border-color: #629a81; box-shadow: 0
 .mission-leg.assigned { border-color: #b9cfe0; }
 @media (max-width: 600px) { .mission-legs { grid-template-columns: 1fr; } }
 .map-legend .water::before { background: #2f6fb0; }
+
+/* Ask the run (knowledge graph) */
+.ask-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(260px, .6fr); gap: 16px; align-items: start; }
+.ask-form small { display: block; color: var(--muted); margin-top: 8px; font-size: 11px; }
+.ask-answers { display: grid; gap: 10px; margin-top: 16px; }
+.ask-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.ask-card.pending { opacity: .7; }
+.ask-q { margin: 0 0 8px; font-weight: 700; }
+.ask-a { margin: 10px 0 0; line-height: 1.6; white-space: pre-wrap; }
+@media (max-width: 1180px) { .ask-layout { grid-template-columns: 1fr; } }

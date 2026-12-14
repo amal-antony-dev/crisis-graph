@@ -105,6 +105,21 @@ def test_template_error_asks_back():
     assert state["outcome"] == "clarify"
 
 
+def test_fallback_is_recorded(monkeypatch):
+    brain = ka.Brain(gemini_key="k", groq_key="k")
+
+    def down(system, user):
+        raise RuntimeError("503")
+
+    monkeypatch.setattr(brain, "_gemini", down)
+    monkeypatch.setattr(brain, "_groq", lambda system, user: ('{"ok": true}', 10))
+    assert brain.json("s", "u") == {"ok": True}
+    assert [c["model"] for c in brain.calls] == ["gemini", "groq"] and brain.calls[0]["failed"] == "RuntimeError"
+    monkeypatch.setattr(brain, "_groq", down)
+    with pytest.raises(ka.BrainError):
+        brain.json("s", "u")
+
+
 def test_number_check_details():
     rows = [{"result": {"groups": [{"p50_s": 895, "p50_min": 14.9, "share": 0.5}], "at": "2026-12-14T12:59:13Z"}}]
     assert ka.unsupported_numbers("Median 895 s (14.9 min), filled at 12:59.", rows) == []

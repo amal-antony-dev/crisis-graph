@@ -155,6 +155,16 @@ This is a trade-off, stated plainly.
 
 Incidents carry the label `:OpsIncident`. The name dates from when the first server kept its own `:Incident` nodes. It was not renamed.
 
+### 3.10 Questions about a run: fixed queries, checked answers
+
+After a run, an operator can ask what happened: which areas are still waiting, when a hub filled, which escalations happened where. This is the first use of the graph questions in 3.9. It works on a kept run (`aluva2018-r2`), never on live dispatch.
+
+- **The knowledge layer** adds places (163, from the gazetteer), local bodies and one `IN_AREA` link per junction to the same Neo4j. Operational records get no new edges: a question about an area walks report → incident → junction → local body.
+- **Fixed queries only.** Eight read-only Cypher templates, scoped to the run. The model chooses a template and its arguments; code resolves place names and runs the query in a read transaction with a 10 s limit. No text-to-Cypher: a generated query could read the wrong scope or write.
+- **The answer is checked by code.** Every number in the answer must be in the rows, and every record it cites must exist; one rewrite, then the rows are shown as they are. Code adds minutes and India time beside the raw values, so the model never converts anything.
+- **It never routes and never acts.** Route, dispatch and forecast questions are declined; the panel is read-only.
+- **Where it runs.** The flow is Python (`events/`, LangGraph) as a service on `127.0.0.1`. The api role is the only way in (`POST /api/v1/ask`, any operator token, 500 characters at most); the console's "Ask the run" page uses it. Models: `gemini-3.5-flash`, then Groq `gpt-oss-120b` when Gemini fails or takes more than 20 s. Only the synthetic run's rows are sent.
+
 ## 4. Data model
 
 | Node | Meaning |
@@ -244,6 +254,10 @@ Full numbers, scenarios and seeds are in `load-test-results.md`. All runs are on
 - Flood areas are as good as their source. The synthetic run's areas are modelled (HAND), not observed.
 - A route already committed is not re-checked when a new hazard appears on it.
 - Only seven landmarks in the pilot area resolve to a location. Any other described place goes to a person.
+
+**Questions about a run (3.10)**
+- Eight templates answer a fixed range of questions; anything else is declined or asked back. A question can be routed to a template that answers a nearby question (for example "near" for "in"); the number check cannot catch that.
+- The answers depend on a hosted model. When both providers fail, the panel says so.
 
 **Operations and security**
 - Operators authenticate with static tokens. There is no user management and no TLS; it runs on localhost.

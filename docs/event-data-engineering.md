@@ -664,11 +664,22 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
   question about boat missions "in Kunnukara" was routed to the distance template and
   answered as "near Kunnukara" (truthful, but not what was asked). The evaluation will
   measure how often routing misses like this happen.
-- Next: the console panel (local service + api proxy), then the evaluation run.
+- **Console panel** ("Ask the run", step 4b): `crisisgraph-events serve` (standard-library
+  HTTP server on `127.0.0.1:8766`; the rows stay in the service, the console gets the
+  answer, the queries used, the checks and the model trace). The Rust api role proxies
+  `POST /api/v1/ask` behind any operator token and checks the length (500 characters).
+  Each model call has a 20 s limit, so a slow Gemini falls back to Groq instead of
+  blocking. Tested: 4 service tests, 1 Rust proxy test (no token, bad token, empty or
+  long question, forwarding with the operator ID, service down → 503; removing the token
+  check makes it fail), and a headless-browser run of the page.
+- During that run Gemini answered 503 and 504 (high demand); Groq answered, and the
+  trace on the page shows it. The evaluation must record which model answered each
+  question.
+- Next: the evaluation run.
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 95 tests; 10 use a throwaway TEST- dataset in Neo4j
+cd events && pytest -q && ruff check .    # 104 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

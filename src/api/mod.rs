@@ -15,11 +15,13 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{warn, Instrument};
 
+mod ask;
 mod auth;
 mod console;
 mod events;
 mod hazards;
 
+pub use ask::{ask_routes, AskApiState, DEFAULT_ASK_URL, MAX_QUESTION_CHARS};
 pub use auth::{token_hash_hex, OperatorTokens};
 pub use console::{console_routes, ConsoleApiState};
 pub use events::{event_body, event_routes, EventHub};
