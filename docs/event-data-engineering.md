@@ -646,12 +646,29 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
 - Some gold facts carry their own caveat, and the scoring will check the answer states
   it: STABLE calls had a 1 s median wait, but only 2 of 49 got a vehicle; the slowest
   area, Kalady, had one assigned incident.
-- Next: the LangGraph flow (route, resolve places, run the template, write, check), the
-  CLI, then the console panel.
+- **The flow** (`kg_ask.py`, `crisisgraph-events ask "…" [--json]`): a LangGraph
+  `StateGraph` with five nodes: `route` (the model picks up to three template calls, or
+  refuses, or asks back), `resolve` (place names to IDs by code; a local body for area
+  arguments, a point for "near"), `run` (read transactions), `answer` (the model writes
+  from the rows), `check` (code: every number in the answer must be in the rows, every
+  cited record must exist; one retry with the problems listed, then the rows are returned
+  as they are, marked unchecked). Code adds minutes beside every duration and India time
+  beside every timestamp, so the model never converts anything.
+- Models: `gemini-3.5-flash` (temperature 0, JSON output), Groq `openai/gpt-oss-120b` as
+  the fallback. Only the synthetic run's rows are sent.
+- 13 flow tests with a scripted model (no network): the retry and the fallback, an
+  invented number, an unknown record, refusals that run nothing, unknown or ambiguous
+  places, a template name the model made up.
+- Spot checks on questions outside the frozen set (the set is not used for tuning):
+  "How full did Taluk Hospital get?" is answered with 120 of 120 and the fill time; one
+  question about boat missions "in Kunnukara" was routed to the distance template and
+  answered as "near Kunnukara" (truthful, but not what was asked). The evaluation will
+  measure how often routing misses like this happen.
+- Next: the console panel (local service + api proxy), then the evaluation run.
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 82 tests; 10 use a throwaway TEST- dataset in Neo4j
+cd events && pytest -q && ruff check .    # 95 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

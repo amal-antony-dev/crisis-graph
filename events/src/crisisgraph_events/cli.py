@@ -6,6 +6,7 @@ crisisgraph-events places    build|check|bind   (gazetteer, stage 3; see --help)
 crisisgraph-events flood     hand|calibrate|segments|reach|areas   (stage 4b; needs the `flood` extra)
 crisisgraph-events scenario  plan   (hazard waves and SOS for the surge tool; synthetic)
 crisisgraph-events graph     load|check|gold   (knowledge layer in Neo4j; needs the `graph` extra)
+crisisgraph-events ask       "question"   (answers from the kept run, read-only; needs the `graph` extra)
 """
 
 from __future__ import annotations
@@ -187,6 +188,25 @@ def _graph_gold(args: argparse.Namespace) -> int:
     out.write_text(json.dumps(doc, indent=1, default=str) + "\n", encoding="utf-8")
     print(f"{len(gold)} gold answers -> {out}; cross-check:", "pass" if not failures else "FAIL")
     return 0 if not failures else 1
+
+
+def _ask(args: argparse.Namespace) -> int:
+    from . import kg_ask as ka
+    from . import kg_layer as kg
+    from . import kg_queries as kq
+
+    brain = ka.Brain.from_env(args.env)
+    with kg.connect(args.env) as driver:
+        state = ka.ask(args.question, ka.live_deps(driver, kq.Scope(args.run_id, dataset=args.dataset), brain))
+    if args.json:
+        print(json.dumps({**state, "model_calls": brain.calls}, indent=1, default=str))
+    else:
+        print(state.get("answer") or state.get("reason") or "")
+        if state.get("records"):
+            print("\nrecords:", ", ".join(state["records"]))
+        used = ", ".join(f"{c['template']}({json.dumps(c['args'])})" for c in state.get("resolved") or [])
+        print(f"\n[{state.get('outcome')}] {used}".rstrip())
+    return 0 if state.get("outcome") != "error" else 1
 
 
 def _places_bind(args: argparse.Namespace) -> int:
@@ -441,7 +461,15 @@ def main(argv: list[str] | None = None) -> int:
     gg.add_argument("--dataset", default="aluva-periyar-pilot")
     gg.add_argument("--out-dir", type=Path, default=Path("events/eval"))
     gg.add_argument("--env", type=Path, default=Path(".env"))
+    ak = sub.add_parser("ask", help="ask the knowledge graph about the kept run (read-only)")
+    ak.add_argument("question")
+    ak.add_argument("--run-id", default="aluva2018-r2")
+    ak.add_argument("--dataset", default="aluva-periyar-pilot")
+    ak.add_argument("--json", action="store_true", help="the full trace: route, calls, rows, checks")
+    ak.add_argument("--env", type=Path, default=Path(".env"))
     args = ap.parse_args(argv)
+    if args.cmd == "ask":
+        return _ask(args)
     if args.cmd == "graph":
         return _graph_gold(args) if args.graph_cmd == "gold" else _graph(args)
     if args.cmd == "scenario":
