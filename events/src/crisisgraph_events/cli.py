@@ -5,6 +5,7 @@ crisisgraph-events validate  --sources S --claims C [--root R] [--show-pages]
 crisisgraph-events places    build|check|bind   (gazetteer, stage 3; see --help)
 crisisgraph-events flood     hand|calibrate|segments|reach|areas   (stage 4b; needs the `flood` extra)
 crisisgraph-events scenario  plan   (hazard waves and SOS for the surge tool; synthetic)
+crisisgraph-events graph     load|check   (knowledge layer in Neo4j; needs the `graph` extra)
 """
 
 from __future__ import annotations
@@ -121,6 +122,45 @@ def _places_check(args: argparse.Namespace) -> int:
         print("unresolved:", ", ".join(unresolved))
     print("result:", "pass" if report.ok else f"fail ({len(report.errors)} errors)")
     return 0 if report.ok else 1
+
+
+def _graph_layer(args: argparse.Namespace):
+    from . import kg_layer as kg
+
+    ff = args.floods
+    run = None
+    if args.run_results:
+        results = json.loads(args.run_results.read_text(encoding="utf-8"))
+        run = kg.run_record(results, str(args.run_results), args.code_commit)
+    layer = kg.build_layer(
+        dataset=args.dataset,
+        places=kg.read_jsonl(ff / "places.jsonl"),
+        local_bodies=json.loads((ff / "local-bodies.geojson").read_text(encoding="utf-8")),
+        junction_areas=json.loads((ff / "bindings" / "junction-local-body.json").read_text(encoding="utf-8")),
+        place_bindings=kg.read_jsonl(ff / "bindings" / "place-bindings.jsonl"),
+        run=run,
+    )
+    return kg, layer
+
+
+def _graph(args: argparse.Namespace) -> int:
+    from neo4j import GraphDatabase
+
+    try:
+        kg, layer = _graph_layer(args)
+        uri, user, password = kg.neo4j_settings(args.env)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    with GraphDatabase.driver(uri, auth=(user, password)) as driver:
+        if args.graph_cmd == "load":
+            kg.load(driver, layer)
+            print("loaded:", ", ".join(f"{k} {v}" for k, v in layer.counts().items()))
+        failures = kg.check(driver, layer)
+    for f in failures:
+        print(f"CHECK FAILED {f}", file=sys.stderr)
+    print("check:", "pass" if not failures else f"fail ({len(failures)})")
+    return 0 if not failures else 1
 
 
 def _places_bind(args: argparse.Namespace) -> int:
@@ -360,7 +400,19 @@ def main(argv: list[str] | None = None) -> int:
     spp.add_argument("--seed", type=int, default=2018)
     spp.add_argument("--close-depth", type=float, default=0.3)
     spp.add_argument("--out-dir", type=Path, required=True)
+    gr = sub.add_parser("graph").add_subparsers(dest="graph_cmd", required=True)
+    for name, help_ in (("load", "rebuild the knowledge layer in Neo4j, then check it"),
+                        ("check", "check the knowledge layer against the input files")):
+        g = gr.add_parser(name, help=help_)
+        g.add_argument("--floods", type=Path, default=Path("docs/internal/aluva-floods"),
+                       help="folder with places.jsonl, local-bodies.geojson and bindings/")
+        g.add_argument("--dataset", default="aluva-periyar-pilot")
+        g.add_argument("--run-results", type=Path, help="results JSON of the kept surge run")
+        g.add_argument("--code-commit", help="commit of the code the run actually ran")
+        g.add_argument("--env", type=Path, default=Path(".env"), help="NEO4J_* settings (never printed)")
     args = ap.parse_args(argv)
+    if args.cmd == "graph":
+        return _graph(args)
     if args.cmd == "scenario":
         return _scenario_plan(args)
     if args.cmd == "flood":

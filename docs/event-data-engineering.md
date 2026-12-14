@@ -604,10 +604,27 @@ both fixes):
   expected and honest result for a 2018-scale flood with a 10-boat demo fleet.
 - Taluk Hospital filled up (120 of 120); UC College took 119 of 600.
 
-## Tests
+## Stage 6: the knowledge layer (2026-12-14)
+
+Plan: `docs/internal/knowledge-graph-plan-2026-12-14.md` (owner-approved: same Neo4j
+database, `IN_AREA` links on junctions, Cypher templates only, CLI and console panel).
+
+- `crisisgraph-events graph load --run-results docs/results/aluva2018-r2.json
+  --code-commit b0b4744` loads 163 places, 29 local bodies, 21,252 junction links, 105
+  place bindings and the run record in about one second, then checks the result. Details
+  in `docs/geospatial-data-engineering.md`, "Knowledge layer".
+- The run record keeps two commits: `de6ec7c` from the results file, and `b0b4744`, the
+  code the binary actually ran (the matcher fixes were built before they were
+  committed).
+- Check on the real data: all 354 incidents of the run resolve to a local body. First
+  query: Kalamassery had the most SOS (69, 64 incidents, 2 completed), then Kadungalloor
+  (42, 35, 14).
+- Next: Cypher templates for the 32 frozen evaluation questions
+  (`docs/internal/knowledge-graph-questions-2026-12-14.md`), then the LangGraph flow.
+
 
 ```bash
-cd events && pytest -q && ruff check .    # 62 tests, all on synthetic fixtures
+cd events && pytest -q && ruff check .    # 72 tests; 2 load a throwaway TEST- dataset into Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

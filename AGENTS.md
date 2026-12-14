@@ -357,6 +357,8 @@ cargo run --bin load_baseline_graph -- \
   --clean
 ```
 
+`--clean` deletes the knowledge layer's `IN_AREA` links with the junctions. Afterwards run `events/.venv/bin/crisisgraph-events graph load --run-results docs/results/aluva2018-r2.json --code-commit b0b4744` (see `docs/geospatial-data-engineering.md`, "Knowledge layer").
+
 ## Completed milestone: Location resolution & independent verification
 
 1. **Locating victims** (`src/triage/engine.rs`, `src/ingestion/`):

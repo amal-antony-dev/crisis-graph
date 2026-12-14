@@ -504,6 +504,33 @@ Concrete forward segment with 5-point polyline geometry:
    # 1 passed; 0 failed; finished in 1.5s
    ```
 
+## Knowledge layer (reference geography beside the run)
+
+`crisisgraph-events graph load` (Python, `events/src/crisisgraph_events/kg_layer.py`)
+adds reference geography to the same Neo4j database. It is rebuilt whole in one
+transaction on every load and checked afterwards; a failed check exits non-zero.
+
+| Graph element | Count (pilot) | Source |
+|---|---|---|
+| `(:Place {dataset, place_id, name, aliases, type, …})` | 163 | gazetteer `places.jsonl` |
+| `:LocalBody` (extra label on panchayats and municipalities) | 29 | `local-bodies.geojson` |
+| `(:Place)-[:PART_OF]->(:Place)` | 162 | the gazetteer's `parent` |
+| `(:Place)-[:BOUND_TO {distance_m}]->(:Junction)` | 105 | nearest junction within tolerance (stage 4a) |
+| `(:Junction)-[:IN_AREA]->(:LocalBody)` | 21,252 of 21,256 junctions | **point-in-polygon** on the local-body boundaries, not OSM data |
+| road places' `segment_ids` | NH 544: 323, SH 16: 258 | segments whose OSM way has that `ref` |
+| `(:ScenarioRun)-[:MODELLED_BY]->(:FloodModel)` | 1 + 1 | the kept run's results file; FABDEM/HAND v3/8 m |
+
+- **The baseline is not changed:** `IN_AREA` adds relationships to junctions but no
+  property (owner decision 2026-12-14). Routing never reads them.
+- **A baseline reload deletes them.** `load_baseline_graph --clean` recreates the
+  junctions without their links; run `crisisgraph-events graph load` again afterwards.
+  `graph check` fails when junctions have lost their local body.
+- **Border junctions** are assigned when the bindings are built (stage 4a) and stay fixed
+  until the next load. The 4 junctions outside every boundary have no local body.
+- **Operational records get no edges.** A report belongs to a run by its
+  `SURGE-<run>-` request ID; an incident's local body is
+  `(:OpsIncident)-[:LOCATED_AT]->(:Junction)-[:IN_AREA]->(:LocalBody)`.
+
 ## Required validation
 
 The importer must report and test:
