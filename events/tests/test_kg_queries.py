@@ -196,6 +196,7 @@ def test_incident_and_closed_roads(world):
     assert one["incident"][0]["local_body"] == "Paadam"
     assert [r["dedup"] for r in one["reports"]] == ["NEW", "D-2"]
     assert {t["kind"] for t in one["tasks"]} == {"WATER_EXTRACTION", "ROAD_EVACUATION"}
+    assert [(x["shelter"], x["beds"]) for x in one["dropoff"]] == [("Hub", 4)]
     with pytest.raises(q.TemplateError, match="not part of run"):
         q.incident(driver, scope, "someone-else")
     road = q.closed_roads(driver, scope, "nh")

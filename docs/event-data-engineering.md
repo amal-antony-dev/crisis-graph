@@ -633,11 +633,25 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
   received anyone. NH 544: 206 of its 323 directed segments closed from the first wave.
 - 8 tests on a hand-built run (every expected number worked out by hand), including a
   write attempt refused by the read transaction; mutation-checked on the fill rule.
-- Next: gold answers for the 32 frozen questions, then the LangGraph flow.
+- **Evaluation set** (`events/eval/`, tracked; synthetic data only): `kg-questions.jsonl`
+  holds the 32 frozen questions (owner, 2026-12-14: A8 dropped, English only) with the
+  template calls that answer each; `kg-gold-aluva2018-r2.json` holds the gold facts,
+  produced by `crisisgraph-events graph gold`. The retrieval flow never reads the gold
+  file. The incidents in F1, F2 and H1 are picked by a fixed rule (the first matching
+  incident ID). A cross-check against the Rust surge tool's own results (SOS total, boat
+  missions, incidents, repeat callers) passes.
+- Computing the gold found one more bug: the single-incident template looked for bed
+  reservations on the shelter, as the shelter template had; it now reads `:Reservation`
+  nodes, and its test checks the drop-off.
+- Some gold facts carry their own caveat, and the scoring will check the answer states
+  it: STABLE calls had a 1 s median wait, but only 2 of 49 got a vehicle; the slowest
+  area, Kalady, had one assigned incident.
+- Next: the LangGraph flow (route, resolve places, run the template, write, check), the
+  CLI, then the console panel.
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 80 tests; 10 use a throwaway TEST- dataset in Neo4j
+cd events && pytest -q && ruff check .    # 82 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

@@ -5,7 +5,7 @@ crisisgraph-events validate  --sources S --claims C [--root R] [--show-pages]
 crisisgraph-events places    build|check|bind   (gazetteer, stage 3; see --help)
 crisisgraph-events flood     hand|calibrate|segments|reach|areas   (stage 4b; needs the `flood` extra)
 crisisgraph-events scenario  plan   (hazard waves and SOS for the surge tool; synthetic)
-crisisgraph-events graph     load|check   (knowledge layer in Neo4j; needs the `graph` extra)
+crisisgraph-events graph     load|check|gold   (knowledge layer in Neo4j; needs the `graph` extra)
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import sys
+from datetime import UTC
 from pathlib import Path
 
 from . import binding as bd
@@ -158,6 +159,33 @@ def _graph(args: argparse.Namespace) -> int:
     for f in failures:
         print(f"CHECK FAILED {f}", file=sys.stderr)
     print("check:", "pass" if not failures else f"fail ({len(failures)})")
+    return 0 if not failures else 1
+
+
+def _graph_gold(args: argparse.Namespace) -> int:
+    import subprocess
+    from datetime import datetime
+
+    from . import kg_eval as ev
+    from . import kg_layer as kg
+    from . import kg_queries as kq
+
+    results_file = json.loads(args.run_results.read_text(encoding="utf-8"))
+    run_id = results_file["scenario"]["run_id"]
+    with kg.connect(args.env) as driver:
+        gold = ev.compute_gold(driver, kq.Scope(run_id, dataset=args.dataset))
+    failures = ev.cross_check(gold, results_file)
+    for f in failures:
+        print(f"CROSS-CHECK FAILED {f}", file=sys.stderr)
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    (args.out_dir / "kg-questions.jsonl").write_text(ev.questions_jsonl(), encoding="utf-8")
+    doc = {"run_id": run_id, "dataset": args.dataset, "git_commit": commit,
+           "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+           "note": "gold answers; the retrieval flow never reads this file", "answers": gold}
+    out = args.out_dir / f"kg-gold-{run_id}.json"
+    out.write_text(json.dumps(doc, indent=1, default=str) + "\n", encoding="utf-8")
+    print(f"{len(gold)} gold answers -> {out}; cross-check:", "pass" if not failures else "FAIL")
     return 0 if not failures else 1
 
 
@@ -408,9 +436,14 @@ def main(argv: list[str] | None = None) -> int:
         g.add_argument("--run-results", type=Path, help="results JSON of the kept surge run")
         g.add_argument("--code-commit", help="commit of the code the run actually ran")
         g.add_argument("--env", type=Path, default=Path(".env"), help="NEO4J_* settings (never printed)")
+    gg = gr.add_parser("gold", help="gold answers for the frozen evaluation questions")
+    gg.add_argument("--run-results", type=Path, required=True)
+    gg.add_argument("--dataset", default="aluva-periyar-pilot")
+    gg.add_argument("--out-dir", type=Path, default=Path("events/eval"))
+    gg.add_argument("--env", type=Path, default=Path(".env"))
     args = ap.parse_args(argv)
     if args.cmd == "graph":
-        return _graph(args)
+        return _graph_gold(args) if args.graph_cmd == "gold" else _graph(args)
     if args.cmd == "scenario":
         return _scenario_plan(args)
     if args.cmd == "flood":

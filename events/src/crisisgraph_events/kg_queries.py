@@ -460,9 +460,11 @@ def incident(driver, scope: Scope, incident_id: str) -> dict[str, Any]:
     )
     dropoff = _read(
         driver,
-        "MATCH (s:Shelter)-[:HAS_AUDIT_EVENT]->(e:AuditEvent {action: 'BEDS_RESERVED'}) "
-        "WHERE e.details_json CONTAINS ('\"incident_id\":\"' + $id + '\"') "
-        "RETURN s.name AS shelter, e.details_json AS details, toString(e.occurred_at) AS at",
+        "MATCH (res:Reservation {incident_id: $id}) WHERE res.beds IS NOT NULL "
+        "MATCH (s:Shelter {id: res.shelter_id}) "
+        "RETURN s.name AS shelter, res.beds AS beds, res.task_id AS task_id, "
+        "  toString(res.created_at) AS reserved_at, res.released_at IS NOT NULL AS released "
+        "ORDER BY res.created_at",
         params,
     )
     return {
