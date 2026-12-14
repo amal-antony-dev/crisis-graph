@@ -621,6 +621,57 @@ async fn unservable_tasks_at_the_head_do_not_starve_the_queue() {
     ctx.cleanup().await;
 }
 
+/// Boat legs waiting for a busy boat do not starve road pickups (found in
+/// the canonical 2018 run): the window cap is per vehicle type, so with a
+/// window of 2 and three CRITICAL boat tasks at the head while the only boat
+/// is busy, the URGENT road pickup behind them is still assigned.
+#[tokio::test]
+async fn busy_boats_do_not_starve_road_pickups() {
+    let Some(ctx) = setup(50).await else { return };
+    let ambulance = ctx.vehicle("AMB-1", "AMBULANCE", 4, "A").await;
+    let boat = ctx.vehicle("BOAT-1", "RESCUE_BOAT", 6, "A").await;
+    ctx.run("MATCH (v:Vehicle {vehicle_id: $id}) SET v.status = 'ASSIGNED'", &[("id", boat.clone().into())]).await;
+    let boats: Vec<String> = boat_tasks(&ctx, 3).await;
+    let urgent = ctx.task("urgent", 1, "AMBULANCE", 2, "D", 0).await;
+    let snapshot = GraphSnapshot::load(ctx.repo.clone(), &StateManager::new(ctx.neo4j.clone()), &ctx.dataset)
+        .await
+        .expect("snapshot");
+    let matcher = Matcher::new(
+        ctx.repo.clone(),
+        ctx.redis.clone(),
+        StateManager::new(ctx.neo4j.clone()),
+        Arc::new(snapshot),
+        PipelineParams { matcher_batch_cap: 2, ..PipelineParams::default() },
+    );
+    let token = leader(&matcher).await;
+    matcher.sync_queue().await.unwrap();
+    let head = matcher.queue().first(2).await.unwrap();
+    let report = matcher.run_cycle(token).await.unwrap();
+    let statuses = statuses_of(&ctx, &boats).await;
+    ctx.cleanup().await;
+
+    assert!(head.iter().all(|t| boats.contains(t)), "the boat tasks are at the head: {head:?}");
+    assert_eq!(report.assigned, vec![(urgent, ambulance)]);
+    assert_eq!(report.tasks, 3, "2 boat tasks (the cap for boats) + 1 road pickup");
+    assert!(statuses.iter().all(|s| s == "QUEUED"));
+}
+
+async fn boat_tasks(ctx: &Ctx, n: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    for k in 0..n {
+        ids.push(ctx.task(&format!("boat-{k}"), 2, "RESCUE_BOAT", 2, "D", 0).await);
+    }
+    ids
+}
+
+async fn statuses_of(ctx: &Ctx, ids: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in ids {
+        out.push(ctx.task_status(id).await);
+    }
+    out
+}
+
 /// T8: a truck pickup on roads closed to trucks is switched to ambulances
 /// (as many as the group needs), both are assigned, and beds match.
 #[tokio::test]

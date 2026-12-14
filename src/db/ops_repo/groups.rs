@@ -10,6 +10,8 @@
 //! call), [`OpsRepository::coverage_gaps`] finds the people not yet covered
 //! and [`OpsRepository::top_up_group`] adds vehicles for them. A merge covers
 //! its own headcount in the merge transaction (`cover_merged_headcount`).
+//! The road legs of a boat-then-road mission carry `persons` too, and are
+//! topped up the same way: an extra road leg to the same staging point.
 
 use neo4rs::query;
 use serde_json::json;
@@ -25,6 +27,17 @@ pub struct CoverageGap {
     pub asset: AssetType,
     pub headcount: u32,
     pub covered: u32,
+    /// Set when the gap is in the road legs of a boat-then-road mission.
+    pub mission: Option<MissionGap>,
+}
+
+/// Where the extra road legs of a mission go: the same staging point and boat
+/// task, waiting for the trigger if the other road legs still wait for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissionGap {
+    pub water_task_id: String,
+    pub staging_junction_id: String,
+    pub pending_trigger: bool,
 }
 
 impl CoverageGap {
@@ -126,25 +139,50 @@ impl OpsRepository {
              WITH i, sum(coalesce(t.persons, 0)) AS covered \
              WHERE coalesce(i.headcount, 1) > covered \
              RETURN i.incident_id AS incident_id, i.version AS version, i.group_plan_asset AS asset, \
-                    coalesce(i.headcount, 1) AS headcount, covered",
+                    coalesce(i.headcount, 1) AS headcount, covered, \
+                    null AS water, null AS staging, false AS pending \
+             UNION ALL \
+             MATCH (i:OpsIncident {mission: 'BOAT_THEN_ROAD'})-[:LOCATED_AT]->(:Junction {dataset: $dataset}) \
+             WHERE NOT i.status IN ['MERGED', 'REJECTED', 'COMPLETED', 'REVIEW_REQUIRED'] \
+             MATCH (i)-[:HAS_TASK]->(w:Task {kind: 'WATER_EXTRACTION'}) WHERE w.status <> 'CANCELLED' \
+             MATCH (i)-[:HAS_TASK]->(t:Task {kind: 'ROAD_EVACUATION', depends_on: w.task_id}) WHERE t.status <> 'CANCELLED' \
+             WITH i, w, collect(t) AS legs \
+             WHERE all(x IN legs WHERE x.persons IS NOT NULL) \
+             WITH i, w, legs, reduce(n = 0, x IN legs | n + x.persons) AS covered \
+             WHERE coalesce(i.headcount, 1) > covered \
+             RETURN i.incident_id AS incident_id, i.version AS version, legs[0].required_asset AS asset, \
+                    coalesce(i.headcount, 1) AS headcount, covered, \
+                    w.task_id AS water, legs[0].staging_junction_id AS staging, \
+                    any(x IN legs WHERE x.status = 'PENDING_TRIGGER') AS pending",
         )
         .param("dataset", dataset);
         let mut result = self.neo4j.graph.execute(q).await?;
         let mut gaps = Vec::new();
         while let Some(row) = result.next().await? {
+            let mission = match row.get::<Option<String>>("water")? {
+                Some(water_task_id) => Some(MissionGap {
+                    water_task_id,
+                    staging_junction_id: row.get("staging")?,
+                    pending_trigger: row.get("pending")?,
+                }),
+                None => None,
+            };
             gaps.push(CoverageGap {
                 incident_id: row.get("incident_id")?,
                 incident_version: row.get::<i64>("version")?.max(0) as u64,
                 asset: super::parse_asset(&row.get::<String>("asset")?)?,
                 headcount: row.get::<i64>("headcount")?.max(0) as u32,
                 covered: row.get::<i64>("covered")?.max(0) as u32,
+                mission,
             });
         }
         Ok(gaps)
     }
 
     /// Add QUEUED road pickups for the people a planned incident's pickups
-    /// do not cover yet (guarded by the incident version). Raises
+    /// do not cover yet (guarded by the incident version); for a mission,
+    /// road legs to the same staging point that wait on the same boat task
+    /// (`PENDING_TRIGGER` while the other legs still wait). Raises
     /// `GROUP_SPLIT`. Returns the new task IDs, or `None` if it changed.
     pub async fn top_up_group(&self, gap: &CoverageGap, shares: &[u32]) -> Result<Option<Vec<String>>, OpsRepoError> {
         let added: Vec<(String, u32)> = shares.iter().map(|share| (new_id(), *share)).collect();
@@ -179,12 +217,16 @@ impl OpsRepository {
              SET i.version = i.version + 1, i.updated_at = datetime() \
              FOREACH (k IN range(0, size($added) - 1) | \
                  CREATE (i)-[:HAS_TASK {seq: seq + 1 + k}]->(:Task { \
-                     task_id: $added[k].id, incident_id: i.incident_id, kind: 'ROAD_PICKUP', status: 'QUEUED', \
+                     task_id: $added[k].id, incident_id: i.incident_id, kind: $kind, status: $status, \
                      required_asset: $asset, persons: $added[k].persons, group_reason: 'HEADCOUNT_ROSE', \
                      urgency: i.urgency, priority_rank: coalesce(i.priority_rank, 1), version: 0, \
-                     created_at: datetime(), queued_at: datetime(), traceparent: i.traceparent }) \
-                 CREATE (:OutboxEvent { event_id: $added[k].queued_event, aggregate_id: $added[k].id, \
-                     type: 'TASK_QUEUED', payload_json: $payload, created_at: datetime(), published: false, attempts: 0 })) \
+                     target_junction_id: $staging, staging_junction_id: $staging, depends_on: $water, \
+                     created_at: datetime(), \
+                     queued_at: CASE WHEN $status = 'QUEUED' THEN datetime() ELSE null END, \
+                     traceparent: i.traceparent }) \
+                 FOREACH (_ IN CASE WHEN $status = 'QUEUED' THEN [1] ELSE [] END | \
+                     CREATE (:OutboxEvent { event_id: $added[k].queued_event, aggregate_id: $added[k].id, \
+                         type: 'TASK_QUEUED', payload_json: $payload, created_at: datetime(), published: false, attempts: 0 }))) \
              CREATE (i)-[:HAS_AUDIT_EVENT]->(:AuditEvent { \
                  event_id: $audit_id, aggregate_type: 'Incident', aggregate_id: i.incident_id, action: 'GROUP_TOPPED_UP', \
                  actor_id: $actor, new_version: i.version, reason: 'headcount rose: ' + toString(size($added)) + ' x ' + $asset, \
@@ -196,6 +238,13 @@ impl OpsRepository {
         .param("incident_id", gap.incident_id.clone())
         .param("version", gap.incident_version as i64)
         .param("asset", gap.asset.to_string())
+        .param("kind", if gap.mission.is_some() { "ROAD_EVACUATION" } else { "ROAD_PICKUP" })
+        .param("status", match &gap.mission {
+            Some(m) if m.pending_trigger => "PENDING_TRIGGER",
+            _ => "QUEUED",
+        })
+        .param("staging", gap.mission.as_ref().map(|m| m.staging_junction_id.clone()))
+        .param("water", gap.mission.as_ref().map(|m| m.water_task_id.clone()))
         .param("added", rows)
         .param("payload", payload)
         .param("actor", SYSTEM_ACTOR)

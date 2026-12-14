@@ -676,11 +676,53 @@ async fn the_road_leg_fits_the_group() {
     ctx.cleanup().await;
 
     assert_eq!(report.converted, 2, "{report:?}");
-    assert_eq!(six_legs, vec![vec![Value::from("EVAC_TRUCK"), Value::Null, Value::from("PENDING_TRIGGER")]],
+    assert_eq!(six_legs, vec![vec![Value::from("EVAC_TRUCK"), Value::from(6), Value::from("PENDING_TRIGGER")]],
                "6 people do not fit a 4-seat ambulance: one truck");
     let shares: Vec<Value> = crowd_legs.iter().map(|l| l[1].clone()).collect();
     assert_eq!(shares, vec![Value::from(20), Value::from(20), Value::from(5)], "45 people in 20-seat trucks");
     assert!(crowd_legs.iter().all(|l| l[0] == "EVAC_TRUCK" && l[2] == "PENDING_TRIGGER"));
     assert_eq!(triggered.outcome["triggered_tasks"].as_array().unwrap().len(), 3, "one trigger sends every road leg");
     assert!(crowd_after.iter().all(|l| l[2] == "QUEUED"));
+}
+
+/// A repeat caller raises the headcount after the mission is planned: the
+/// matcher adds a road leg for the people not covered, to the same staging
+/// point and waiting on the same boat; one trigger sends both legs.
+#[tokio::test]
+async fn a_rising_headcount_adds_a_road_leg_to_the_mission() {
+    let Some(ctx) = setup().await else { return };
+    let incident = ctx.incident("four", "D", 4, "AMBULANCE").await;
+    let matcher = ctx.matcher().await;
+    let converted = ctx.cycle(&matcher).await;
+    ctx.run(
+        "MATCH (i:OpsIncident {incident_id: $id}) SET i.headcount = 6, i.version = i.version + 1",
+        &[("id", incident.clone().into())],
+    )
+    .await;
+    let topped = ctx.cycle(&matcher).await;
+    let again = ctx.cycle(&matcher).await;
+    let legs: Vec<Vec<Value>> = ctx
+        .value(
+            "MATCH (:OpsIncident {incident_id: $id})-[:HAS_TASK]->(t:Task {kind: 'ROAD_EVACUATION'}) \
+             MATCH (w:Task {task_id: t.depends_on, kind: 'WATER_EXTRACTION'}) \
+             WITH t ORDER BY t.persons DESC \
+             RETURN collect([t.required_asset, t.persons, t.status, t.target_junction_id = t.staging_junction_id]) AS v",
+            &[("id", incident.clone().into())],
+        )
+        .await;
+    let boat = ctx.task_of(&incident, "WATER_EXTRACTION").await;
+    let send = TriggerCommand { request_id: ctx.id("send"), task_id: boat.0.clone(), expected_version: boat.2, reason: "EARLY".into() };
+    let triggered = ctx.repo.trigger_road_leg(&dispatcher(), &send).await.unwrap();
+    let alerts: i64 = ctx
+        .value("MATCH (e:OutboxEvent {type: 'GROUP_SPLIT', aggregate_id: $id}) RETURN count(e) AS v", &[("id", incident.clone().into())])
+        .await;
+    ctx.cleanup().await;
+
+    assert_eq!(converted.converted, 1, "{converted:?}");
+    assert_eq!(topped.grouped, 1, "{topped:?}");
+    assert_eq!(again.grouped, 0, "covered now: no second top-up");
+    let ambulance = |n: i64| vec![Value::from("AMBULANCE"), Value::from(n), Value::from("PENDING_TRIGGER"), Value::from(true)];
+    assert_eq!(legs, vec![ambulance(4), ambulance(2)]);
+    assert_eq!(alerts, 1);
+    assert_eq!(triggered.outcome["triggered_tasks"].as_array().unwrap().len(), 2, "one trigger sends both legs");
 }

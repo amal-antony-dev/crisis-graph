@@ -58,6 +58,10 @@ const QUEUE_EVENTS: &[&str] = &[
 /// Events that also make a cycle worth running soon.
 const CYCLE_EVENTS: &[&str] = &["VEHICLE_AVAILABLE", HAZARDS_CHANGED];
 
+/// Pages of `matcher_batch_cap` task IDs one window scan reads at most, so
+/// a long queue of one type cannot make every cycle read the whole queue.
+const MAX_WINDOW_PAGES: usize = 10;
+
 /// Lease (and fence) name of the matcher for `dataset`.
 pub fn lease_name(dataset: &str) -> String {
     format!("matcher:{dataset}")
@@ -262,8 +266,14 @@ impl Matcher {
         Ok(report)
     }
 
-    /// The cycle's window: the first `matcher_batch_cap` tasks in queue order
-    /// that some vehicle in the fleet could carry, plus up to as many that no
+    /// The cycle's window: for each vehicle type, the first
+    /// `matcher_batch_cap` tasks of that type in queue order that some
+    /// vehicle in the fleet could carry. The cap is per type because tasks of
+    /// different types never compete for the same vehicle: without it, boat
+    /// legs waiting for a busy boat filled the whole window and the road
+    /// pickups behind them were never looked at while road vehicles stood
+    /// idle (found in the canonical 2018 run). The scan stops after
+    /// `MAX_WINDOW_PAGES` pages. Plus up to `matcher_batch_cap` tasks that no
     /// vehicle could carry (more people than the largest vehicle of its
     /// type). Those are escalated to a person once and still considered for
     /// a boat-then-road mission (M6b), but they never take the place of a
@@ -277,11 +287,15 @@ impl Matcher {
     ) -> MatcherResult<Vec<QueuedTask>> {
         let cap = self.params.matcher_batch_cap;
         let mut window = Vec::with_capacity(cap);
+        let mut per_type: HashMap<String, usize> = HashMap::new();
         let mut unservable = Vec::new();
         let mut offset = 0;
-        while window.len() < cap {
+        for _ in 0..MAX_WINDOW_PAGES {
             let ids = self.queue.page(offset, cap).await?;
-            if ids.is_empty() {
+            // Every type full (and the unservable list): the rest of the
+            // queue would change nothing this cycle.
+            let full = fleet.keys().all(|t| per_type.get(t).is_some_and(|n| *n >= cap));
+            if ids.is_empty() || (full && unservable.len() >= cap) {
                 break;
             }
             offset += ids.len();
@@ -291,7 +305,9 @@ impl Matcher {
             for task in tasks {
                 let capacity = fleet.get(&task.required_asset.to_string()).copied();
                 if capacity.is_some_and(|c| c >= task.persons()) {
-                    if window.len() < cap {
+                    let taken = per_type.entry(task.required_asset.to_string()).or_default();
+                    if *taken < cap {
+                        *taken += 1;
                         window.push(task);
                     }
                     continue;

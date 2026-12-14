@@ -27,7 +27,8 @@ pub struct MissionConversion {
     pub topology: String,
     pub road_asset: AssetType,
     /// People per road leg: one entry is one road leg for the whole group;
-    /// more are a group split over several vehicles (the T8 rule).
+    /// more are a group split over several vehicles (the T8 rule). Stored on
+    /// every leg, so a later rise in headcount is topped up.
     pub road_shares: Vec<u32>,
     pub overlay_version: u64,
     /// Planned across flood areas (M11): the `area_version` used.
@@ -118,7 +119,7 @@ impl OpsRepository {
                      task_id: $road_ids[k], incident_id: i.incident_id, kind: 'ROAD_EVACUATION', status: 'PENDING_TRIGGER', \
                      required_asset: $road_asset, urgency: t.urgency, priority_rank: t.priority_rank, version: 0, \
                      target_junction_id: $staging, staging_junction_id: $staging, depends_on: $water_id, \
-                     persons: CASE WHEN size($road_ids) > 1 THEN $shares[k] ELSE null END, \
+                     persons: $shares[k], \
                      created_at: datetime(), traceparent: t.traceparent }) \
                  WITH t, i, count(*) AS road_legs \
                  SET i.mission = 'BOAT_THEN_ROAD', i.staging_junction_id = $staging, \
