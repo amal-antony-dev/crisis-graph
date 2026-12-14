@@ -574,11 +574,35 @@ extraction simulated, demo fleet of 10 boats and 33 road vehicles):
    tasks (`MATCHER_BATCH_CAP`). Boat legs waiting for a free boat filled that window, so
    54 later road pickups were never even looked at: not converted, not assigned, not
    escalated, while road vehicles were idle. Conversions fell from about 15 a minute to 1
-   or 2. Tasks that no vehicle can *ever* carry are kept out of the window; tasks whose
-   vehicles are merely *busy* are not. Not fixed.
+   or 2. Tasks that no vehicle can *ever* carry were kept out of the window; tasks whose
+   vehicles were merely *busy* were not. **Fixed** (2026-12-11): the cap now applies per
+   vehicle type, because tasks of different types never compete for the same vehicle.
 2. **Headcount rising after the plan** (see dry run 3): 7 road legs escalated
    `NO_ELIGIBLE_VEHICLE`, all on incidents whose repeat callers raised the headcount to 5
-   or 6 after conversion. Not fixed.
+   or 6 after conversion. **Fixed** (2026-12-11): every road leg stores its `persons`,
+   and the matcher's top-up adds a road leg to the same staging point for the people not
+   covered, waiting on the same trigger.
+
+**Canonical run 2** (`aluva2018-r2`, 2026-12-14, **kept**; the knowledge graph is built
+on this run; results in `docs/results/aluva2018-r2.json`; same scenario and seed, after
+both fixes):
+
+| | Run 1 (`aluva2018`) | Run 2 (`aluva2018-r2`) |
+|---|---|---|
+| Incidents (after repeat callers) | 355 | 354 |
+| Boat missions | 298 (264 terminal, 34 island) | **351** (302 terminal, 49 island) |
+| Road pickups never looked at | 54 | **0** |
+| Road legs escalated for group size | 7 | **0** (23 road legs added for rising headcounts) |
+| Completed within the 30-min drain | 57 | 60 |
+| Time to assignment p50 / p95 | 822 / 2,555 s | 895 / 2,703 s |
+| Boat legs past the waiting threshold | 255 | 259 |
+
+- Every task was handled: 351 incidents became boat missions, 3 were served by road. The 24
+  `NO_SURFACE_ROUTE` escalations were all converted later, once boats had moved.
+- Waits are slightly longer than in run 1 because 53 more victims now wait for one of the
+  10 boats instead of waiting unseen. The bottleneck is the boat fleet, which is the
+  expected and honest result for a 2018-scale flood with a 10-boat demo fleet.
+- Taluk Hospital filled up (120 of 120); UC College took 119 of 600.
 
 ## Tests
 

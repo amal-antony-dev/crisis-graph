@@ -56,7 +56,7 @@ Each role has `/healthz`, `/readyz` and `/metrics`. A role can be restarted, or 
 1. **Intake.** The api role stores the report and a `REPORT_RECEIVED` outbox event in one transaction, then answers `202`. A retry with the same `request_id` returns the original answer.
 2. **Relay.** The relay publishes the event to the stream `sos:extract`.
 3. **Triage.** A worker calls the model and saves the extraction on the report. It then locates the victims, derives urgency, and in one transaction (T1) either attaches the report to an open incident from the same device or creates a new incident with a queued task. A report that cannot be dispatched safely becomes a `REVIEW_REQUIRED` incident.
-4. **Matching.** The matcher takes waiting tasks in priority order, builds a travel-time table, and chooses vehicles with the Hungarian algorithm, one urgency tier at a time.
+4. **Matching.** The matcher takes waiting tasks in priority order, builds a travel-time table, and chooses vehicles with the Hungarian algorithm, one urgency tier at a time. It looks at up to `MATCHER_BATCH_CAP` tasks *per vehicle type*: tasks of different types never compete for the same vehicle, and with one shared cap, boat legs waiting for busy boats filled the window and hid road pickups from idle road vehicles (found in the canonical 2018 run).
 5. **Commit (T2).** For each pair: hold the vehicle, calculate the route, verify every segment live in Neo4j, then commit the reservation with drop-off beds.
 6. **Completion (T5).** A responder (simulated here) completes the task. The vehicle becomes available at the drop-off and the matcher runs again.
 
@@ -239,6 +239,7 @@ Full numbers, scenarios and seeds are in `load-test-results.md`. All runs are on
 **Routing**
 - Travel times come from road class or `maxspeed`. There is no live traffic and no turn cost. A flooded road is closed or open, never slow.
 - Water legs are never verified. Along flooded roads they follow road geometry; across flood areas they follow a 50 m grid. Both use one assumed boat speed: no current, depth or obstacles.
+- When a repeat caller raises the headcount after a boat mission is planned, the extra people get an extra road leg (same staging point, same trigger); the boat's own capacity is not checked, because water legs are estimates.
 - A victim in a water body no boat can reach (the boats are elsewhere and cannot be towed there) escalates. The system does not plan bringing boats in from outside the area.
 - Flood areas are as good as their source. The synthetic run's areas are modelled (HAND), not observed.
 - A route already committed is not re-checked when a new hazard appears on it.
