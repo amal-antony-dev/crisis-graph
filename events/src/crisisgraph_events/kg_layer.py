@@ -271,6 +271,15 @@ def check(driver, layer: Layer, database: str | None = None) -> list[str]:
     return failures
 
 
+def connect(env_file: Path):
+    """A driver with the repo's Neo4j settings; server notices (performance hints,
+    deprecations) are not printed."""
+    from neo4j import GraphDatabase
+
+    uri, user, password = neo4j_settings(env_file)
+    return GraphDatabase.driver(uri, auth=(user, password), notifications_min_severity="OFF")
+
+
 def neo4j_settings(env_file: Path) -> tuple[str, str, str]:
     """NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD from the environment, else from ``.env``.
     Values are never printed."""

@@ -619,12 +619,25 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
 - Check on the real data: all 354 incidents of the run resolve to a local body. First
   query: Kalamassery had the most SOS (69, 64 incidents, 2 completed), then Kadungalloor
   (42, 35, 14).
-- Next: Cypher templates for the 32 frozen evaluation questions
-  (`docs/internal/knowledge-graph-questions-2026-12-14.md`), then the LangGraph flow.
+- **Templates** (`kg_queries.py`): `area_summary`, `wait_times`, `shelter_load`,
+  `boat_missions`, `escalations`, `duplicates`, `incident`, `closed_roads`, plus
+  `resolve_place` (exact name or alias, a whole word of a name, then spelling variants for
+  names of six letters or more; a local body wins for area questions; several matches mean
+  ask back). Each runs in a read transaction with a 10 s timeout and returns its rows
+  with a definition of every figure. All counts, sums and the shelter fill time are
+  computed in Cypher; only the two percentiles are taken in code from the query's own
+  list of waits.
+- On the run, all eight answer in under half a second. Examples: Taluk Hospital started
+  with 4 beds taken, the run reserved 116 and it filled at 12:59:13, 58 minutes in; every
+  road segment at Town Hall (6) and the Manappuram depot (2) was closed, and neither
+  received anyone. NH 544: 206 of its 323 directed segments closed from the first wave.
+- 8 tests on a hand-built run (every expected number worked out by hand), including a
+  write attempt refused by the read transaction; mutation-checked on the fill rule.
+- Next: gold answers for the 32 frozen questions, then the LangGraph flow.
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 72 tests; 2 load a throwaway TEST- dataset into Neo4j
+cd events && pytest -q && ruff check .    # 80 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

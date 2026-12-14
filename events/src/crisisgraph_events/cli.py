@@ -144,15 +144,13 @@ def _graph_layer(args: argparse.Namespace):
 
 
 def _graph(args: argparse.Namespace) -> int:
-    from neo4j import GraphDatabase
-
     try:
         kg, layer = _graph_layer(args)
-        uri, user, password = kg.neo4j_settings(args.env)
+        driver = kg.connect(args.env)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    with GraphDatabase.driver(uri, auth=(user, password)) as driver:
+    with driver:
         if args.graph_cmd == "load":
             kg.load(driver, layer)
             print("loaded:", ", ".join(f"{k} {v}" for k, v in layer.counts().items()))
