@@ -675,11 +675,25 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
 - During that run Gemini answered 503 and 504 (high demand); Groq answered, and the
   trace on the page shows it. The evaluation must record which model answered each
   question.
-- Next: the evaluation run.
+- **Evaluation tooling** (step 5, `kg_score.py`, `crisisgraph-events graph eval --model
+  gemini|groq`): scored by code, never by a model. Each question lists the facts a
+  correct answer states, taken from the gold file (a duration in seconds or minutes, a
+  time in UTC or IST, caveat words such as "estimate"); a question passes when the
+  outcome is right and every fact is there. Routing (did the flow pick an expected
+  template call) is reported beside it. One model per run, no fallback, so a score never
+  mixes models. The baseline is the same model with no graph access.
+- The result file is written after every question and a rerun resumes it: the first full
+  run on Groq hit the free tier's limit of 100 requests a day and, written only at the
+  end, lost what it had. A quota that will not reset soon (a 429 asking to wait over
+  2 minutes) now stops the run instead of retrying.
+- A full run needs about 100 to 130 requests, more than Groq's daily cap; on Groq alone
+  the flow and the baseline run on different days. Gemini answered 503, 504 or timed out
+  on every check on 14 and 17 December.
+- Next: the full run, then the results here and in the README.
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 104 tests; 10 use a throwaway TEST- dataset in Neo4j
+cd events && pytest -q && ruff check .    # 138 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

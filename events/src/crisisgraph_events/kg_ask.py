@@ -98,6 +98,10 @@ class BrainError(RuntimeError):
     pass
 
 
+class QuotaExhausted(BrainError):
+    """The provider's limit will not reset for minutes or hours (e.g. Groq's daily cap)."""
+
+
 @dataclass
 class Brain:
     """JSON-in, JSON-out model calls: Gemini first, Groq as the fallback."""
@@ -105,9 +109,11 @@ class Brain:
     gemini_key: str | None
     groq_key: str | None
     calls: list[dict[str, Any]] = field(default_factory=list)
+    only: str | None = None  # "gemini" or "groq": no fallback (evaluation runs use one model)
+    quota_exhausted: bool = False
 
     @classmethod
-    def from_env(cls, env_file: Path) -> Brain:
+    def from_env(cls, env_file: Path, only: str | None = None) -> Brain:
         import os
 
         values: dict[str, str] = {}
@@ -119,17 +125,24 @@ class Brain:
         def get(k: str) -> str | None:
             return os.environ.get(k) or values.get(k)
 
-        return cls(gemini_key=get("GEMINI_KEY"), groq_key=get("GROQ_API_KEY"))
+        return cls(gemini_key=get("GEMINI_KEY"), groq_key=get("GROQ_API_KEY"), only=only)
 
     def json(self, system: str, user: str) -> dict[str, Any]:
         errors = []
         for name, fn in (("gemini", self._gemini), ("groq", self._groq)):
+            if self.only and name != self.only:
+                continue
             started = time.monotonic()
             try:
                 text, tokens = fn(system, user)
                 out = json.loads(text)
                 self.calls.append({"model": name, "seconds": round(time.monotonic() - started, 2), "tokens": tokens})
                 return out
+            except QuotaExhausted:
+                self.quota_exhausted = True
+                self.calls.append({"model": name, "seconds": round(time.monotonic() - started, 2),
+                                   "failed": "QuotaExhausted"})
+                errors.append(f"{name}: QuotaExhausted")
             except Exception as e:  # noqa: BLE001 - any failure moves to the fallback
                 errors.append(f"{name}: {type(e).__name__}")
                 status = getattr(e, "code", None) or getattr(getattr(e, "response", None), "status_code", None)
@@ -166,6 +179,8 @@ class Brain:
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
             timeout=MODEL_TIMEOUT_S,
         )
+        if r.status_code == 429 and int(r.headers.get("retry-after") or 0) > 120:
+            raise QuotaExhausted(f"groq quota, retry after {r.headers.get('retry-after')} s")
         r.raise_for_status()
         body = r.json()
         return body["choices"][0]["message"]["content"], body.get("usage", {}).get("total_tokens")

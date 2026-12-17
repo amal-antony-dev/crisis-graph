@@ -144,3 +144,18 @@ def test_near_place_prefers_the_point_over_the_area():
 def test_minutes_are_added_by_code():
     assert ka.with_minutes({"p50_s": 900, "x": [{"max_s": 90}]}) == {"p50_s": 900, "p50_min": 15.0,
                                                                      "x": [{"max_s": 90, "max_min": 1.5}]}
+
+
+@pytest.mark.parametrize("retry_after, exhausted", [("864", True), ("5", False)])
+def test_groq_daily_cap_is_reported(monkeypatch, retry_after, exhausted):
+    import httpx
+
+    def post(*args, **kwargs):
+        return httpx.Response(429, headers={"retry-after": retry_after},
+                              request=httpx.Request("POST", "https://api.groq.com"))
+
+    monkeypatch.setattr(httpx, "post", post)
+    brain = ka.Brain(gemini_key=None, groq_key="k", only="groq")
+    with pytest.raises(ka.BrainError):
+        brain.json("s", "u")
+    assert brain.quota_exhausted is exhausted

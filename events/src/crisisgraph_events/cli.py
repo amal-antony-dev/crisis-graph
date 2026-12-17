@@ -5,7 +5,7 @@ crisisgraph-events validate  --sources S --claims C [--root R] [--show-pages]
 crisisgraph-events places    build|check|bind   (gazetteer, stage 3; see --help)
 crisisgraph-events flood     hand|calibrate|segments|reach|areas   (stage 4b; needs the `flood` extra)
 crisisgraph-events scenario  plan   (hazard waves and SOS for the surge tool; synthetic)
-crisisgraph-events graph     load|check|gold   (knowledge layer in Neo4j; needs the `graph` extra)
+crisisgraph-events graph     load|check|gold|eval   (knowledge layer in Neo4j; needs the `graph` extra)
 crisisgraph-events ask       "question"   (answers from the kept run, read-only; needs the `graph` extra)
 crisisgraph-events serve     [--port 8766] (the same, on 127.0.0.1 for the console's Ask panel)
 """
@@ -208,6 +208,27 @@ def _ask(args: argparse.Namespace) -> int:
         used = ", ".join(f"{c['template']}({json.dumps(c['args'])})" for c in state.get("resolved") or [])
         print(f"\n[{state.get('outcome')}] {used}".rstrip())
     return 0 if state.get("outcome") != "error" else 1
+
+
+def _graph_eval(args: argparse.Namespace) -> int:
+    from datetime import datetime
+
+    from . import kg_layer as kg
+    from . import kg_queries as kq
+    from . import kg_score as sc
+
+    gold_doc = json.loads(args.gold.read_text(encoding="utf-8"))
+    qids = args.only.split(",") if args.only else None
+    tag = args.tag or datetime.now(UTC).strftime("%Y-%m-%d")
+    out = args.out_dir / f"kg-eval-{gold_doc['run_id']}-{args.model}-{tag}{'-partial' if qids else ''}.json"
+    header = {"run_id": gold_doc["run_id"], "model": args.model, "tag": tag, "gold_commit": gold_doc["git_commit"],
+              "partial": bool(qids)}
+    with kg.connect(args.env) as driver:
+        doc = sc.run_eval(driver, kq.Scope(gold_doc["run_id"], dataset=gold_doc["dataset"]), gold_doc["answers"],
+                          args.env, args.model, qids, not args.no_baseline, args.pause, out, header)
+    print(json.dumps(doc["summary"], indent=1))
+    print(f"-> {out} ({'complete' if doc.get('complete') else 'INCOMPLETE: rerun to continue'})")
+    return 0 if doc.get("complete") else 2
 
 
 def _places_bind(args: argparse.Namespace) -> int:
@@ -473,6 +494,15 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--run-id", default="aluva2018-r2")
     sv.add_argument("--dataset", default="aluva-periyar-pilot")
     sv.add_argument("--env", type=Path, default=Path(".env"))
+    ge = gr.add_parser("eval", help="score the ask flow on the frozen questions, with a no-graph baseline")
+    ge.add_argument("--model", choices=["gemini", "groq"], required=True, help="one model, no fallback")
+    ge.add_argument("--gold", type=Path, default=Path("events/eval/kg-gold-aluva2018-r2.json"))
+    ge.add_argument("--out-dir", type=Path, default=Path("events/eval"))
+    ge.add_argument("--only", help="comma-separated question IDs (a partial run)")
+    ge.add_argument("--no-baseline", action="store_true")
+    ge.add_argument("--pause", type=float, default=3.0, help="seconds between questions (rate limits)")
+    ge.add_argument("--tag", help="names the result file (default: today); the same tag resumes a run")
+    ge.add_argument("--env", type=Path, default=Path(".env"))
     args = ap.parse_args(argv)
     if args.cmd == "ask":
         return _ask(args)
@@ -482,6 +512,8 @@ def main(argv: list[str] | None = None) -> int:
         kg_serve.serve(args.port, args.run_id, args.dataset, args.env)
         return 0
     if args.cmd == "graph":
+        if args.graph_cmd == "eval":
+            return _graph_eval(args)
         return _graph_gold(args) if args.graph_cmd == "gold" else _graph(args)
     if args.cmd == "scenario":
         return _scenario_plan(args)
