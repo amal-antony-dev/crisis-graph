@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from crisisgraph_events import kg_ask as ka
@@ -173,3 +175,18 @@ def test_gemini_daily_cap_is_reported(monkeypatch):
     with pytest.raises(ka.BrainError):
         brain.json("s", "u")
     assert brain.quota_exhausted
+
+
+def test_rows_are_trimmed_to_the_budget_and_say_so():
+    results = [{"template": "escalations", "args": {},
+                "result": {"counts": [{"reason": "OVERDUE", "tasks": 269}],
+                           "tasks": [{"task_id": f"t{i:03d}", "note": "x" * 200} for i in range(50)]}}]
+    small = ka.fit_budget(results, budget=10**6)
+    assert small == results  # under the budget: untouched
+    out = ka.fit_budget(results, budget=3000)
+    assert len(json.dumps(out)) <= 3000 or len(out[0]["result"]["tasks"]) == 5
+    assert out[0]["result"]["counts"] == results[0]["result"]["counts"]  # totals kept whole
+    kept = len(out[0]["result"]["tasks"])
+    assert out[0]["result"]["truncated"]["tasks"] == f"first {kept} of 50 rows shown"
+    assert [t["task_id"] for t in out[0]["result"]["tasks"]] == [f"t{i:03d}" for i in range(kept)]
+    assert len(results[0]["result"]["tasks"]) == 50  # the input is not changed

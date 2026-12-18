@@ -696,12 +696,34 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
   on every try now stops the run unscored, and Gemini's daily-quota 429 stops it like
   Groq's. The run was discarded. `graph eval --timeout` (default 60 s) and
   `--attempts` (default 5) apply to evaluation runs only; the console keeps 20 s.
-- Next: the full run (a paid Gemini tier, or Groq over two days), then the results here
-  and in the README.
+- **Row budget:** the escalations rows (50 tasks) made a 9,600-token request, and Groq's
+  free tier refuses requests over 8,000 tokens (413). Nothing bounded what went to the
+  model; now rows over 12,000 characters are trimmed from the end of the longest list,
+  totals kept whole, and the rows say "first N of M rows shown". The budget was set from
+  measured payloads: every question answered before the change was under 6,700
+  characters, so only E1 is trimmed.
+- **Run r1, Groq `gpt-oss-120b`, 2026-12-18** (`events/eval/kg-eval-aluva2018-r2-groq-r1.json`;
+  Gemini's free tier, 20 requests a day, could not carry a run):
+
+  | | Automatic score | By hand |
+  |---|---|---|
+  | All 32 questions | 25 passed | 27 correct, 1 correct without the area, 2 partial, 1 ambiguous, 1 wrong |
+  | 5 that must be declined | 5 declined | |
+  | Routed to an expected query | 26 of 27 | |
+  | Facts stated | 69 of 80 | |
+  | Answer time | p50 2.5 s, max 6.5 s | |
+
+  No answer contained an invented number, an invented record or a route. Real misses:
+  the Manappuram question was routed to the area query and asked back (C3); two answers
+  left out a caveat or a count (B2, B3). Three automatic failures are correct answers the
+  scorer cannot read ("six" in words, 259 + 9 + 1 for 269, the area not named); one
+  question (A4, "still waiting") fits two real figures. The gold and the scorer were not
+  changed after seeing the results; the hand review is stored in the result file.
+- Next: the no-graph baseline on the same model (Groq's daily cap: the next day).
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 140 tests; 10 use a throwaway TEST- dataset in Neo4j
+cd events && pytest -q && ruff check .    # 141 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:
