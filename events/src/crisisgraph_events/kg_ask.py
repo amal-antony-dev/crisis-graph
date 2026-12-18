@@ -111,9 +111,10 @@ class Brain:
     calls: list[dict[str, Any]] = field(default_factory=list)
     only: str | None = None  # "gemini" or "groq": no fallback (evaluation runs use one model)
     quota_exhausted: bool = False
+    timeout_s: float = MODEL_TIMEOUT_S
 
     @classmethod
-    def from_env(cls, env_file: Path, only: str | None = None) -> Brain:
+    def from_env(cls, env_file: Path, only: str | None = None, timeout_s: float = MODEL_TIMEOUT_S) -> Brain:
         import os
 
         values: dict[str, str] = {}
@@ -125,7 +126,7 @@ class Brain:
         def get(k: str) -> str | None:
             return os.environ.get(k) or values.get(k)
 
-        return cls(gemini_key=get("GEMINI_KEY"), groq_key=get("GROQ_API_KEY"), only=only)
+        return cls(gemini_key=get("GEMINI_KEY"), groq_key=get("GROQ_API_KEY"), only=only, timeout_s=timeout_s)
 
     def json(self, system: str, user: str) -> dict[str, Any]:
         errors = []
@@ -154,18 +155,28 @@ class Brain:
         if not self.gemini_key:
             raise BrainError("no GEMINI_KEY")
         from google import genai
+        from google.genai import errors as genai_errors
         from google.genai import types
 
         client = genai.Client(api_key=self.gemini_key,
-                              http_options=types.HttpOptions(timeout=MODEL_TIMEOUT_S * 1000))
-        r = client.models.generate_content(
+                              http_options=types.HttpOptions(timeout=int(self.timeout_s * 1000)))
+        try:
+            r = self._gemini_call(client, types, system, user)
+        except genai_errors.ClientError as e:
+            if e.code == 429 and "per day" in str(e).lower():
+                raise QuotaExhausted("gemini daily quota") from e
+            raise
+        return r.text, getattr(r.usage_metadata, "total_token_count", None)
+
+    @staticmethod
+    def _gemini_call(client, types, system: str, user: str):
+        return client.models.generate_content(
             model=GEMINI_MODEL,
             contents=user,
             config=types.GenerateContentConfig(
                 system_instruction=system, response_mime_type="application/json", temperature=0
             ),
         )
-        return r.text, getattr(r.usage_metadata, "total_token_count", None)
 
     def _groq(self, system: str, user: str) -> tuple[str, int | None]:
         if not self.groq_key:
@@ -177,7 +188,7 @@ class Brain:
             headers={"Authorization": f"Bearer {self.groq_key}"},
             json={"model": GROQ_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
-            timeout=MODEL_TIMEOUT_S,
+            timeout=self.timeout_s,
         )
         if r.status_code == 429 and int(r.headers.get("retry-after") or 0) > 120:
             raise QuotaExhausted(f"groq quota, retry after {r.headers.get('retry-after')} s")

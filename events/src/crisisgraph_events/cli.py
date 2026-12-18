@@ -222,10 +222,11 @@ def _graph_eval(args: argparse.Namespace) -> int:
     tag = args.tag or datetime.now(UTC).strftime("%Y-%m-%d")
     out = args.out_dir / f"kg-eval-{gold_doc['run_id']}-{args.model}-{tag}{'-partial' if qids else ''}.json"
     header = {"run_id": gold_doc["run_id"], "model": args.model, "tag": tag, "gold_commit": gold_doc["git_commit"],
-              "partial": bool(qids)}
+              "partial": bool(qids), "timeout_s": args.timeout}
     with kg.connect(args.env) as driver:
         doc = sc.run_eval(driver, kq.Scope(gold_doc["run_id"], dataset=gold_doc["dataset"]), gold_doc["answers"],
-                          args.env, args.model, qids, not args.no_baseline, args.pause, out, header)
+                          args.env, args.model, qids, not args.no_baseline, args.pause, out, header,
+                          timeout_s=args.timeout, attempts=args.attempts)
     print(json.dumps(doc["summary"], indent=1))
     print(f"-> {out} ({'complete' if doc.get('complete') else 'INCOMPLETE: rerun to continue'})")
     return 0 if doc.get("complete") else 2
@@ -501,6 +502,8 @@ def main(argv: list[str] | None = None) -> int:
     ge.add_argument("--only", help="comma-separated question IDs (a partial run)")
     ge.add_argument("--no-baseline", action="store_true")
     ge.add_argument("--pause", type=float, default=3.0, help="seconds between questions (rate limits)")
+    ge.add_argument("--timeout", type=float, default=60, help="seconds per model call (the console uses 20)")
+    ge.add_argument("--attempts", type=int, default=5, help="tries per question when the model errors")
     ge.add_argument("--tag", help="names the result file (default: today); the same tag resumes a run")
     ge.add_argument("--env", type=Path, default=Path(".env"))
     args = ap.parse_args(argv)

@@ -159,3 +159,17 @@ def test_groq_daily_cap_is_reported(monkeypatch, retry_after, exhausted):
     with pytest.raises(ka.BrainError):
         brain.json("s", "u")
     assert brain.quota_exhausted is exhausted
+
+
+def test_gemini_daily_cap_is_reported(monkeypatch):
+    from google.genai import errors
+
+    def capped(client, types, system, user):
+        raise errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                                 "message": "Generate content requests per day limit exceeded"}})
+
+    monkeypatch.setattr(ka.Brain, "_gemini_call", staticmethod(capped))
+    brain = ka.Brain(gemini_key="k", groq_key=None, only="gemini")
+    with pytest.raises(ka.BrainError):
+        brain.json("s", "u")
+    assert brain.quota_exhausted

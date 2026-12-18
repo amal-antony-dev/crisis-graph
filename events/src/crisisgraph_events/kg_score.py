@@ -162,7 +162,8 @@ class Stopped(RuntimeError):
 
 
 def run_eval(driver, scope, gold: dict[str, Any], env_file, model: str, qids: list[str] | None,
-             baseline: bool, pause_s: float, out_path, header: dict[str, Any], log=print) -> dict[str, Any]:
+             baseline: bool, pause_s: float, out_path, header: dict[str, Any], log=print,
+             timeout_s: float = 20, attempts: int = 3) -> dict[str, Any]:
     """Every question through the flow (one model, no fallback), then the baseline.
 
     The result file is written after every question, and a rerun with the same output
@@ -186,8 +187,8 @@ def run_eval(driver, scope, gold: dict[str, Any], env_file, model: str, qids: li
         for q in wanted:
             if q.qid in done:
                 continue
-            for attempt in range(1, 4):
-                brain = ka.Brain.from_env(env_file, only=model)
+            for attempt in range(1, attempts + 1):
+                brain = ka.Brain.from_env(env_file, only=model, timeout_s=timeout_s)
                 started = _time.monotonic()
                 state = ka.ask(q.text, ka.live_deps(driver, scope, brain))
                 seconds = round(_time.monotonic() - started, 2)
@@ -195,6 +196,8 @@ def run_eval(driver, scope, gold: dict[str, Any], env_file, model: str, qids: li
                     raise Stopped(f"{model} quota exhausted at {q.qid}")
                 if state.get("outcome") != "error":
                     break
+                if attempt == attempts:
+                    raise Stopped(f"{model} kept failing at {q.qid}: {state.get('answer')}")
                 log(f"{q.qid}: model error, retry {attempt} in 30 s")
                 _time.sleep(30)
             used = state.get("resolved") or []
@@ -212,15 +215,16 @@ def run_eval(driver, scope, gold: dict[str, Any], env_file, model: str, qids: li
         for q in wanted if baseline else []:
             if q.qid in base_done:
                 continue
-            for attempt in range(1, 4):
-                brain = ka.Brain.from_env(env_file, only=model)
+            for attempt in range(1, attempts + 1):
+                brain = ka.Brain.from_env(env_file, only=model, timeout_s=timeout_s)
                 try:
                     out = brain.json(BASELINE_SYSTEM, f"Question: {q.text}")
                     break
                 except ka.BrainError as e:
                     if brain.quota_exhausted:
                         raise Stopped(f"{model} quota exhausted at baseline {q.qid}") from e
-                    out = {"answer": f"error: {e}", "declined": False, "error": True}
+                    if attempt == attempts:
+                        raise Stopped(f"{model} kept failing at baseline {q.qid}: {e}") from e
                     log(f"baseline {q.qid}: model error, retry {attempt} in 30 s")
                     _time.sleep(30)
             answer, declined = str(out.get("answer") or ""), bool(out.get("declined"))

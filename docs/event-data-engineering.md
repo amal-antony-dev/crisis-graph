@@ -689,11 +689,19 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
 - A full run needs about 100 to 130 requests, more than Groq's daily cap; on Groq alone
   the flow and the baseline run on different days. Gemini answered 503, 504 or timed out
   on every check on 14 and 17 December.
-- Next: the full run, then the results here and in the README.
+- Gemini's free tier allows 20 requests a day (429 `RESOURCE_EXHAUSTED`,
+  `generate_content_free_tier_requests`), not enough for one evaluation. A run on 17–18
+  December used it up and lost its network for part of the night; every question
+  errored, and the first runner saved those as scored failures. A question that fails
+  on every try now stops the run unscored, and Gemini's daily-quota 429 stops it like
+  Groq's. The run was discarded. `graph eval --timeout` (default 60 s) and
+  `--attempts` (default 5) apply to evaluation runs only; the console keeps 20 s.
+- Next: the full run (a paid Gemini tier, or Groq over two days), then the results here
+  and in the README.
 
 
 ```bash
-cd events && pytest -q && ruff check .    # 138 tests; 10 use a throwaway TEST- dataset in Neo4j
+cd events && pytest -q && ruff check .    # 140 tests; 10 use a throwaway TEST- dataset in Neo4j
 ```
 
 The tests never read the 2018 record or its source texts. They cover:

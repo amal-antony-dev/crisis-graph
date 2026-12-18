@@ -80,3 +80,14 @@ def test_a_stopped_run_keeps_its_rows_and_resumes(tmp_path, monkeypatch):
     second = run()
     assert second["complete"] and [r["qid"] for r in second["rows"]] == ["H1", "H2", "H3", "H4"]
     assert second["summary"]["refusals_correct"] == "4/4"
+
+
+def test_a_question_that_keeps_failing_stops_the_run_unscored(tmp_path, monkeypatch):
+    from crisisgraph_events import kg_ask as ka
+
+    monkeypatch.setattr(ka, "ask", lambda question, deps: {"outcome": "error", "answer": "ConnectError"})
+    monkeypatch.setattr(ka, "live_deps", lambda driver, scope, brain: ka.Deps(brain, None, None))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    out = tmp_path / "eval.json"
+    doc = ks.run_eval(None, None, GOLD, tmp_path / ".env", "groq", ["H1"], False, 0, out, {}, log=lambda *_: None)
+    assert not doc["complete"] and doc["rows"] == []
