@@ -719,7 +719,14 @@ database, `IN_AREA` links on junctions, Cypher templates only, CLI and console p
   scorer cannot read ("six" in words, 259 + 9 + 1 for 269, the area not named); one
   question (A4, "still waiting") fits two real figures. The gold and the scorer were not
   changed after seeing the results; the hand review is stored in the result file.
-- Next: the no-graph baseline on the same model (Groq's daily cap: the next day).
+- **Baseline** (2026-12-19, the same model and questions, no graph access): 0 of the 27
+  answerable questions answered; 26 answers said the data was not available, one
+  declined; no figures were invented. It declined 4 of the 5 refusal questions and said
+  it lacked the data for the fifth. Its 2 "facts found" are place names echoed from the
+  question. The graph is what turns these questions from unanswerable into answered and
+  checked.
+- Not done: a run on Gemini (the intended model) needs a paid tier; the C3 routing miss
+  is left as measured.
 
 
 ```bash

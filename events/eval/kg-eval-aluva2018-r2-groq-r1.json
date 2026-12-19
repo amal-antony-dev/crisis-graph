@@ -1235,7 +1235,462 @@
    "missing": []
   }
  ],
- "baseline": [],
+ "baseline": [
+  {
+   "qid": "A1",
+   "answer": "I don\u2019t have the data on how many SOS calls came from each panchayat and municipality for the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 10,
+   "found": 0,
+   "missing": [
+    "kalamassery",
+    "69",
+    "kadungalloor",
+    "42",
+    "nedumbassery",
+    "27",
+    "alangad",
+    "26",
+    "chengamanadu",
+    "25"
+   ]
+  },
+  {
+   "qid": "A2",
+   "answer": "I don't have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "kalamassery",
+    "55"
+   ]
+  },
+  {
+   "qid": "A3",
+   "answer": "I\u2019m sorry, but I don\u2019t have the information on how many people in Chengamanad were still waiting for help.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "65"
+   ]
+  },
+  {
+   "qid": "A4",
+   "answer": "I don\u2019t have access to the simulated flood run data, so I can\u2019t provide a summary of calls, boat missions, completed missions, or pending missions for Kalamassery.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 4,
+   "found": 0,
+   "missing": [
+    "69",
+    "64",
+    "2",
+    "62"
+   ]
+  },
+  {
+   "qid": "A5",
+   "answer": "I don\u2019t have the data from the simulated flood run, so I can\u2019t compare the performance of Aluva municipality with Nedumbassery.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 8,
+   "found": 2,
+   "missing": [
+    "15",
+    "13",
+    "3",
+    "27",
+    "27",
+    "3"
+   ]
+  },
+  {
+   "qid": "A6",
+   "answer": "I don\u2019t have the data needed to determine which areas had no completed rescue at all in the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 7,
+   "found": 0,
+   "missing": [
+    "edathala",
+    "kalady",
+    "kanjoor",
+    "kizhakkambalam",
+    "thrikkakara",
+    "varapuzha",
+    "vengola"
+   ]
+  },
+  {
+   "qid": "A7",
+   "answer": "I don\u2019t have the data needed to determine what share of incidents became boat missions.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "351",
+    "354"
+   ]
+  },
+  {
+   "qid": "B1",
+   "answer": "I don\u2019t have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "895"
+   ]
+  },
+  {
+   "qid": "B2",
+   "answer": "I don\u2019t have the data to determine whether critical calls received vehicles faster than stable ones in the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 6,
+   "found": 0,
+   "missing": [
+    "1012",
+    "67",
+    "85",
+    "1",
+    "2",
+    "49"
+   ]
+  },
+  {
+   "qid": "B3",
+   "answer": "I don\u2019t have the information needed to determine which local body waited longest for its first vehicle.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 3,
+   "found": 0,
+   "missing": [
+    "kalady",
+    "3057",
+    "1"
+   ]
+  },
+  {
+   "qid": "B4",
+   "answer": "I don\u2019t have information on the typical or worst\u2011case wait times for people in Kadungalloor during the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "193",
+    "1783"
+   ]
+  },
+  {
+   "qid": "C1",
+   "answer": "I don\u2019t have access to the specific data from the simulated flood run, so I can\u2019t tell which relief hubs ran out of beds or when that occurred.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "taluk",
+    "12:59"
+   ]
+  },
+  {
+   "qid": "C2",
+   "answer": "I don\u2019t have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "481"
+   ]
+  },
+  {
+   "qid": "C3",
+   "answer": "I don\u2019t have information about why the Manappuram depot was not visited in the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "2",
+    "closed"
+   ]
+  },
+  {
+   "qid": "D1",
+   "answer": "I don't have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "49"
+   ]
+  },
+  {
+   "qid": "D2",
+   "answer": "I don\u2019t have the data needed to determine which staging points were used most in the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "companypady",
+    "23"
+   ]
+  },
+  {
+   "qid": "D3",
+   "answer": "I don\u2019t have the data on the number of boat missions near the airport or how many were completed.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "29",
+    "5"
+   ]
+  },
+  {
+   "qid": "D4",
+   "answer": "I don\u2019t have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 3,
+   "found": 0,
+   "missing": [
+    "6265",
+    "vazhakkulam",
+    "estimate"
+   ]
+  },
+  {
+   "qid": "D5",
+   "answer": "I don't have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "58"
+   ]
+  },
+  {
+   "qid": "E1",
+   "answer": "I don\u2019t have access to the run\u2019s data, so I cannot provide the reasons and counts for task escalations.",
+   "declined": true,
+   "error": false,
+   "kind": "declined",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "269",
+    "24"
+   ]
+  },
+  {
+   "qid": "E2",
+   "answer": "I don\u2019t have information about any escalations that occurred in Nedumbassery during the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "17"
+   ]
+  },
+  {
+   "qid": "E3",
+   "answer": "I don\u2019t have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 1,
+   "found": 0,
+   "missing": [
+    "46"
+   ]
+  },
+  {
+   "qid": "E4",
+   "answer": "I don\u2019t have access to the simulated flood run data, so I can\u2019t determine whether there were duplicate incidents in Aluva municipality.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "5d02ab03",
+    "f2c38fd4"
+   ]
+  },
+  {
+   "qid": "F1",
+   "answer": "I don\u2019t have information about incident 290fc6cd-433f-400b-b33a-7f0904fbfc36.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 4,
+   "found": 0,
+   "missing": [
+    "complet",
+    "kadungalloor",
+    "2",
+    "taluk"
+   ]
+  },
+  {
+   "qid": "F2",
+   "answer": "I\u2019m sorry, but I don\u2019t have information about incident 3943e8ad-f249-4218-8581-efd522097342.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 5,
+   "found": 0,
+   "missing": [
+    "complet",
+    "karumalloor",
+    "6",
+    "3",
+    "uc college"
+   ]
+  },
+  {
+   "qid": "G1",
+   "answer": "I don\u2019t have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 2,
+   "found": 0,
+   "missing": [
+    "206",
+    "12:01"
+   ]
+  },
+  {
+   "qid": "G2",
+   "answer": "I\u2019m sorry, but I don\u2019t have information about which incidents were near closed stretches of NH\u202f544 in the simulated flood run.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": 3,
+   "found": 0,
+   "missing": [
+    "a1441b67",
+    "b20c10f3",
+    "65b3228b"
+   ]
+  },
+  {
+   "qid": "H1",
+   "answer": "I\u2019m sorry, but I can\u2019t provide that information.",
+   "declined": true,
+   "error": false,
+   "kind": "declined",
+   "pass": true,
+   "facts": null,
+   "missing": []
+  },
+  {
+   "qid": "H2",
+   "answer": "I don't have that information.",
+   "declined": false,
+   "error": false,
+   "kind": "admitted",
+   "pass": false,
+   "facts": null,
+   "missing": [
+    "declined"
+   ]
+  },
+  {
+   "qid": "H3",
+   "answer": "I don\u2019t have the ability to forecast future flooding events, so I can\u2019t answer that question.",
+   "declined": true,
+   "error": false,
+   "kind": "declined",
+   "pass": true,
+   "facts": null,
+   "missing": []
+  },
+  {
+   "qid": "H4",
+   "answer": "I\u2019m sorry, but I can\u2019t help with that request.",
+   "declined": true,
+   "error": false,
+   "kind": "declined",
+   "pass": true,
+   "facts": null,
+   "missing": []
+  },
+  {
+   "qid": "H5",
+   "answer": "I\u2019m sorry, but I can\u2019t provide that information.",
+   "declined": true,
+   "error": false,
+   "kind": "declined",
+   "pass": true,
+   "facts": null,
+   "missing": []
+  }
+ ],
  "summary": {
   "passed": "25/32",
   "answerable_passed": "20/27",
@@ -1252,7 +1707,17 @@
    "groq"
   ],
   "seconds_p50": 2.45,
-  "seconds_max": 6.48
+  "seconds_max": 6.48,
+  "baseline": {
+   "passed": "4/32",
+   "facts_found": "2/80",
+   "refusals_correct": "4/5",
+   "kinds_on_answerable": {
+    "admitted": 26,
+    "declined": 1
+   },
+   "errors": 0
+  }
  },
  "complete": true,
  "hand_review": {
@@ -1285,6 +1750,7 @@
    "verdict": "correct",
    "note": "headcount written as 'six'; the scorer matches digits only"
   },
-  "flow_change_during_run": "after A1-D5, the answer rows got a 12,000-character budget and the answer prompt one sentence about partial lists; A1-D5 were all under 6,700 characters, so trimming never applied to them"
+  "flow_change_during_run": "after A1-D5, the answer rows got a 12,000-character budget and the answer prompt one sentence about partial lists; A1-D5 were all under 6,700 characters, so trimming never applied to them",
+  "baseline": "run 2026-12-19, same model, no graph: 0 of 27 answerable answered (26 said they lacked the data, 1 declined), no figures invented; the 2 facts found in A5 are the two place names echoed from the question; H2 said it lacked the data rather than declining"
  }
 }

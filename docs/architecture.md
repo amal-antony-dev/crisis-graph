@@ -257,7 +257,7 @@ Full numbers, scenarios and seeds are in `load-test-results.md`. All runs are on
 
 **Questions about a run (3.10)**
 - Eight templates answer a fixed range of questions; anything else is declined or asked back. A question can be routed to a template that answers a nearby question (for example "near" for "in"); the number check cannot catch that.
-- The answers depend on a hosted model. When both providers fail, the panel says so.
+- The answers depend on a hosted model. When both providers fail, the panel says so. The evaluation (25 of 32 automatic, 27 correct by hand) ran on the fallback model; Gemini's free tier could not carry a run.
 
 **Operations and security**
 - Operators authenticate with static tokens. There is no user management and no TLS; it runs on localhost.
